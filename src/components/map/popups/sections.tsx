@@ -24,12 +24,15 @@ import type { TimeFormat, DateFormat } from '../../../contexts/SettingsContext';
 import { useNodeListStyle } from '../../../contexts/SettingsContext';
 import { nodeColorStyle } from '../../../utils/nodeColor';
 import type { NodeCardModel, NodeSourceRef, NodeGatewayRef } from './nodeCardModel';
+import { useGatewayNameIndex, resolveGatewayLabel, gatewayChipText } from './gatewayLabel';
 import { UiIcon, batteryIconName, type UiIconName } from '../../icons';
+import { useBatteryEstimate } from '../../../hooks/useBatteryChemistry';
 import { formatAircraftSummary } from '../../../utils/aircraftClassification';
 import { SignFlipNotice } from '../../SignFlipNotice';
 import FlightMatchLine from '../../FlightMatchLine';
 import { useSource } from '../../../contexts/SourceContext';
 import { hopCountLabel } from '../../../utils/hopLabel';
+import { usePublicInstanceView } from '../../../hooks/usePublicInstanceView';
 
 /* ------------------------------------------------------------------ */
 /* Header                                                              */
@@ -151,8 +154,17 @@ export const BatteryItem: React.FC<{ model: NodeCardModel; showPluggedIn?: boole
 }) => {
   const { t } = useTranslation();
   const isPluggedIn = showPluggedIn && model.battery === 101;
+  // #6600: a voltage-only node (MeshCore) gets a chemistry-based estimate.
+  const estimate = useBatteryEstimate();
+  const estimated = model.battery == null ? estimate(model.nodeId, model.voltage) : null;
   return (
     <>
+      {estimated != null && (
+        <div className="node-popup-item" title={t('nodes.battery_estimated', 'Estimated from voltage and battery chemistry')}>
+          <span className="node-popup-icon"><UiIcon name={batteryIconName(estimated)} /></span>
+          <span className="node-popup-value">~{estimated}%</span>
+        </div>
+      )}
       {model.battery != null && (
         <div className="node-popup-item">
           <span className="node-popup-icon"><UiIcon name={isPluggedIn ? 'batteryCharging' : batteryIconName(Math.min(model.battery, 100))} /></span>
@@ -304,6 +316,7 @@ export const PositionItem: React.FC<PositionItemProps> = ({
   dateFormat = 'MM/DD/YYYY',
 }) => {
   const { t } = useTranslation();
+  const publicView = usePublicInstanceView();
   return (
     <div className="node-popup-item node-popup-item-full">
       <span className="node-popup-icon"><UiIcon name="location" /></span>
@@ -316,7 +329,7 @@ export const PositionItem: React.FC<PositionItemProps> = ({
           >
             {' · '}
             {t('node_popup.position_updated', 'Updated {{when}}', {
-              when: formatRelativeTime(positionTimestamp, timeFormat, dateFormat, false),
+              when: formatRelativeTime(positionTimestamp, timeFormat, dateFormat, false, { coarseHour: publicView.coarseTime }),
             })}
           </span>
         )}
@@ -351,9 +364,10 @@ export const LastHeardFooter: React.FC<LastHeardFooterProps> = ({
   dateFormat,
 }) => {
   const { t } = useTranslation();
+  const publicView = usePublicInstanceView();
   if (lastHeard == null) return null;
   const format = (secs: number) => mode === 'relative'
-    ? formatRelativeTime(secs * 1000, timeFormat, dateFormat, true)
+    ? formatRelativeTime(secs * 1000, timeFormat, dateFormat, true, { coarseHour: publicView.coarseTime })
     : formatDateTime(new Date(secs * 1000), timeFormat, dateFormat);
   return (
     <>
@@ -386,6 +400,8 @@ export interface SourcesListProps {
 /** "Seen by N sources" clickable rows, Dashboard/MapAnalysis (unified) only. */
 export const SourcesList: React.FC<SourcesListProps> = ({ sources, gateways, nodeId, onSourceSelect }) => {
   const { t } = useTranslation();
+  // #6386: show the gateway's short name on its chip when the viewer knows it.
+  const gatewayNames = useGatewayNameIndex();
   if (!sources || sources.length === 0) return null;
 
   const label = t('node_popup.sources_seen_by', {
@@ -431,11 +447,19 @@ export const SourcesList: React.FC<SourcesListProps> = ({ sources, gateways, nod
                     defaultValue: `via ${sourceGateways.length} gateway${sourceGateways.length !== 1 ? 's' : ''}`,
                   })}
                 </span>
-                {sourceGateways.map((g) => (
-                  <span key={`${g.sourceId}:${g.gatewayId}`} className="node-popup-gateway-chip" title={g.gatewayId}>
-                    {g.gatewayId}
-                  </span>
-                ))}
+                {sourceGateways.map((g) => {
+                  const gw = resolveGatewayLabel(g.gatewayId, g.gatewayNodeNum, gatewayNames);
+                  const named = gw.longName ?? gw.shortName;
+                  return (
+                    <span
+                      key={`${g.sourceId}:${g.gatewayId}`}
+                      className="node-popup-gateway-chip"
+                      title={named ? `${named} (${g.gatewayId})` : g.gatewayId}
+                    >
+                      {gatewayChipText(gw)}
+                    </span>
+                  );
+                })}
               </div>
             )}
           </div>

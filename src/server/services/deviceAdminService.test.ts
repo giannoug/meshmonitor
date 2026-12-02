@@ -100,6 +100,7 @@ function makeFakeManager(overrides: Partial<{
     isDeviceConnected: vi.fn(() => state.deviceConnected),
     getLocalNodeInfo: vi.fn(() => state.localNodeInfo),
     sendLocalAdminPacket: vi.fn().mockResolvedValue(undefined),
+    sendLocalAdminAwaitRejection: vi.fn<(payload: Uint8Array, timeoutMs?: number) => Promise<{ rejected: number | null }>>().mockResolvedValue({ rejected: null }),
     updateCachedDeviceConfig: vi.fn((section: string, values: Record<string, any>, mode: 'merge' | 'replace' = 'merge') => {
       const next = mode === 'replace' ? { ...values } : { ...state.actualDeviceConfig?.[section], ...values };
       state.actualDeviceConfig = { ...state.actualDeviceConfig, [section]: next };
@@ -147,7 +148,30 @@ describe('DeviceAdminService', () => {
       const svc = new DeviceAdminService(mgr as any);
       await svc.setLoRaConfig({ region: 1 });
       expect(mgr.sendLocalAdminPacket).toHaveBeenCalledTimes(1);
-      expect(mgr.updateCachedDeviceConfig).toHaveBeenCalledWith('lora', { region: 1 }, 'replace');
+      expect(mgr.updateCachedDeviceConfig).toHaveBeenCalledWith('lora', { region: 1, transparentMode: false }, 'replace');
+    });
+
+    // #6181: set_config replaces the whole LoRaConfig, so the device's own
+    // transparent_mode must ride along, and no caller may change it.
+    it('setLoRaConfig keeps the device-reported transparentMode, ignoring the caller', async () => {
+      const mgr = makeFakeManager({ actualDeviceConfig: { lora: { region: 1, transparentMode: true } } });
+      const svc = new DeviceAdminService(mgr as any);
+      await svc.setLoRaConfig({ region: 1, hopLimit: 4 });
+      expect(createSetLoRaConfigMessage).toHaveBeenCalledWith(
+        { region: 1, hopLimit: 4, transparentMode: true }, expect.any(Uint8Array),
+      );
+      expect(mgr.state.actualDeviceConfig.lora.transparentMode).toBe(true);
+
+      createSetLoRaConfigMessage.mockClear();
+      await svc.setLoRaConfig({ region: 1, transparentMode: false });
+      expect(createSetLoRaConfigMessage.mock.calls[0][0]).toMatchObject({ transparentMode: true });
+    });
+
+    it('setLoRaConfig never turns transparentMode on when the device has it off', async () => {
+      const mgr = makeFakeManager({ actualDeviceConfig: { lora: { region: 1 } } });
+      const svc = new DeviceAdminService(mgr as any);
+      await svc.setLoRaConfig({ region: 1, transparentMode: true });
+      expect(createSetLoRaConfigMessage.mock.calls[0][0]).toMatchObject({ transparentMode: false });
     });
 
     it('setChannelConfig rejects an out-of-range channel index without sending', async () => {
@@ -238,6 +262,26 @@ describe('DeviceAdminService', () => {
       expect(mgr.updateCachedDeviceConfig).not.toHaveBeenCalled();
     });
 
+    it('setMQTTConfig throws AdminConfigRejectedError and leaves the cache alone when the node refuses (#6439)', async () => {
+      const mgr = makeFakeManager();
+      mgr.sendLocalAdminAwaitRejection.mockResolvedValue({ rejected: 32 });
+      const svc = new DeviceAdminService(mgr as any);
+      await expect(svc.setMQTTConfig({ enabled: true })).rejects.toMatchObject({
+        isAdminConfigRejectedError: true,
+        errorCode: 32,
+        errorName: 'BAD_REQUEST',
+      });
+      expect(mgr.updateCachedModuleConfig).not.toHaveBeenCalled();
+    });
+
+    it('setMQTTConfig waits up to 5 s for a refusal, and caches on silence (#6439)', async () => {
+      const mgr = makeFakeManager();
+      const svc = new DeviceAdminService(mgr as any);
+      await svc.setMQTTConfig({ enabled: true });
+      expect(mgr.sendLocalAdminAwaitRejection).toHaveBeenCalledWith(expect.any(Uint8Array), 5000);
+      expect(mgr.updateCachedModuleConfig).toHaveBeenCalledWith('mqtt', { enabled: true }, 'replace');
+    });
+
     // Each local save caches what it sent in the bucket the protobuf puts it
     // in (Config → device cache, ModuleConfig → module cache), and replaces
     // the section, because firmware assigns the whole struct (#5713 follow-up).
@@ -272,16 +316,18 @@ describe('DeviceAdminService', () => {
       const svc = new DeviceAdminService(mgr as any);
       const sent = { enabled: true, someInterval: 300 };
       await run(svc, sent);
+      // setLoRaConfig always adds the device's own transparentMode (#6181).
+      const expected = key === 'lora' ? { ...sent, transparentMode: false } : sent;
 
       const own = bucket === 'device' ? mgr.updateCachedDeviceConfig : mgr.updateCachedModuleConfig;
       const other = bucket === 'device' ? mgr.updateCachedModuleConfig : mgr.updateCachedDeviceConfig;
       expect(own).toHaveBeenCalledTimes(1);
-      expect(own).toHaveBeenCalledWith(key, sent, 'replace');
+      expect(own).toHaveBeenCalledWith(key, expected, 'replace');
       expect(other).not.toHaveBeenCalled();
 
       // The read-back shows exactly what was sent; the field the save left out is gone.
       const cache = bucket === 'device' ? mgr.state.actualDeviceConfig : mgr.state.actualModuleConfig;
-      expect(cache[key]).toEqual(sent);
+      expect(cache[key]).toEqual(expected);
     });
 
     it('a failed send leaves the cache alone', async () => {

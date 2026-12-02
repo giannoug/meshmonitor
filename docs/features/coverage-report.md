@@ -232,8 +232,10 @@ Open **Analysis & Reports** from the dashboard sidebar, then click the
 - **Hops** — Any, or an exact hop count 0–7. Check **Up to this many hops**
   to turn it into a ceiling instead of an exact match.
 - **Colour by** — SNR (default) or RSSI.
-- **View** — **Dots** (one per fix) or **Grid** (see below), with a cell size
-  of 100 m, 250 m, 500 m or 1 km for the grid.
+- **View** — **Dots** (one per fix), **Grid** (see below), or **Walkabout**,
+  which shows hexes from phone-GPS sessions. See
+  [Walkabout](./walkabout#map). The grid takes a cell size of 100 m,
+  250 m, 500 m or 1 km.
 - **Export** — download the loaded receptions as CSV or GeoJSON (see below).
 - **Refresh** — re-runs the current filters against the latest data. The
   report does not poll in the background.
@@ -309,6 +311,53 @@ drives over the same roads. Hover a cell for its median and fix count.
 your filters and privacy rules. If the report hit its load limit, the
 export is limited too and says so. Names that start with `=`, `+`, `-` or `@`
 are escaped in the CSV so a spreadsheet won't treat them as formulas.
+
+### Import
+
+**Import** (next to the CSV and GeoJSON export buttons) loads a file that
+a MeshMonitor Coverage Report exported. It takes CSV or GeoJSON. Older
+exports with no version field work too.
+
+![Coverage report showing imported data with the Only filter](/images/features/coverage-import.png)
+*Imported data shown with "Only".*
+
+**Pick a target source.** Choose any enabled Meshtastic or MeshCore source
+where you have `nodes:write`. The dialog starts with the report's source when
+the report shows one. Reticulum sources can't take imports. Rows for the other
+protocol are skipped and counted. Rows at a bogus position (such as 0,0) are
+skipped and counted too.
+
+**Limits.** A file can hold up to 32 MB and 10,000 rows. Each source can hold
+up to 50 imports and 200,000 imported rows.
+
+**All or nothing.** If one row is invalid, MeshMonitor imports nothing. The
+dialog lists the first 20 problems with the row and field.
+
+**Repeat and overlapping files.** You can't import the same file twice into one
+source. Files that overlap add only the new rows. If you import into the
+instance that made the export, MeshMonitor skips rows it still holds live.
+Save a survey to keep live data.
+
+**Keeping and removing imports.** Imported rows stay until you delete the
+import. Retention (`coverage_retention_days`) and "purge nodes" don't remove
+them. Deleting the source does. System backups include imported data.
+
+**Imports panel.** The panel lists each import with its file, source, import
+date, data span and counts. Each row has two buttons:
+
+- **Show** jumps the report to that import's data.
+- **Delete** asks first. MeshMonitor refuses it while the import still runs.
+
+**Filter and look.** The **Imported** chip has three states: Show, Hide and
+Only. Fixes made only of imported data draw with a dashed outline. The legend
+reads "Dashed = imported".
+
+**Who sees what.** An imported node that the target source knows keeps its
+normal map rules. A node the target source has never heard shows only to
+admins and to users with the source's base map permission. Imported data never
+counts as a cross-source link.
+
+**Not yet.** Walkabout sessions can't be exported or imported yet (#6573).
 
 ### Opening from node details
 
@@ -446,6 +495,7 @@ doesn't know never appears, even for an admin.
   card lives in
 - [Map Analysis](./map-analysis) — the positions layer this report reuses
   the same visibility rules from
+- [Walkabout](./walkabout) — walk with your phone to measure what a source radio hears
 - [Packet Monitor](./packet-monitor) — the opt-in per-source packet logs,
   a different feature with its own retention model
 - [Global Settings](./global-settings) — where the retention window is configured

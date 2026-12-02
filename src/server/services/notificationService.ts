@@ -7,6 +7,11 @@ import type { MessageTemplateContext } from '../../utils/notificationTemplate.js
 import type { NotificationDedupSpec } from './notificationDedup.js';
 import type { NotificationMuteVenue } from '../utils/notificationFiltering.js';
 
+/** #6306/#6341: " (+N more ...)" appended to a new-node alert after the gate dropped some. */
+export function newNodeOverflowSuffix(n?: number): string {
+  return n && n > 0 ? ` (+${n} more new nodes since the last alert)` : '';
+}
+
 export interface NotificationPayload {
   title: string;
   body: string;
@@ -45,6 +50,13 @@ export interface NotificationPayload {
    * it is skipped. Server-side input; never sent on the wire.
    */
   muteVenue?: NotificationMuteVenue;
+  /**
+   * New-node alert (#5729, decision 5): sources where this node was already
+   * known before this source announced it. A recipient who can read any of
+   * them heard of the node from there first and is skipped. Server-side
+   * input; never sent on the wire.
+   */
+  knownOnSourceIds?: string[];
 }
 
 export interface NotificationFilterContext {
@@ -218,18 +230,35 @@ class NotificationService {
     hwModel: number | undefined,
     hopsAway: number | undefined,
     sourceId: string,
-    sourceName: string
+    sourceName: string,
+    /**
+     * #5729, decision 5: each source announces a node once; a user gets the
+     * alert from the first source THEY can read that heard it. `knownOnSourceIds`
+     * lists the sources that knew the node before this one.
+     */
+    opts: { nodeNum?: number; knownOnSourceIds?: string[]; suppressedCount?: number } = {},
   ): Promise<void> {
     try {
       const hopsText = hopsAway !== undefined ? ` (${hopsAway} ${hopsAway === 1 ? 'hop' : 'hops'} away)` : '';
       const hwModelText = hwModel !== undefined ? ` - ${getHardwareModelName(hwModel) || 'Unknown'}` : '';
       // #4845: title carries the service, body says which instance detected it.
+      const moreText = newNodeOverflowSuffix(opts.suppressedCount);
+      const title = `New Meshtastic Node Detected`;
       const payload: NotificationPayload = {
-        title: `New Meshtastic Node Detected`,
-        body: `${longName} (${shortName}) detected by ${sourceName}${hwModelText}${hopsText}`,
+        title,
+        body: `${longName} (${shortName}) detected by ${sourceName}${hwModelText}${hopsText}${moreText}`,
         type: 'info',
         sourceId,
-        sourceName
+        sourceName,
+        ...(opts.knownOnSourceIds && opts.knownOnSourceIds.length > 0 ? { knownOnSourceIds: opts.knownOnSourceIds } : {}),
+        // Two sources completing the node at the same moment: one alert per
+        // recipient, naming both (the 5 s hold / silent push update).
+        ...(opts.nodeNum !== undefined ? {
+          dedup: {
+            key: `meshtastic-new-node:${opts.nodeNum >>> 0}`,
+            merged: (names: string[]) => ({ title, body: `${longName} (${shortName}) detected by ${names.join(', ')}${hwModelText}${hopsText}${moreText}` }),
+          },
+        } : {}),
       };
 
       // Send to users with notifyOnNewNode enabled, scoped to this source
@@ -266,9 +295,7 @@ class NotificationService {
   ): Promise<void> {
     try {
       const typeText = deviceTypeLabel ? ` - ${deviceTypeLabel}` : '';
-      const moreText = suppressedCount && suppressedCount > 0
-        ? ` (+${suppressedCount} more new nodes since the last alert)`
-        : '';
+      const moreText = newNodeOverflowSuffix(suppressedCount);
       const title = `New MeshCore Device Detected`;
       // #4845: title carries the service, body says which instance detected it.
       const payload: NotificationPayload = {
@@ -296,6 +323,47 @@ class NotificationService {
       logger.info(`📤 Sent new MeshCore node notification for ${displayName} [${publicKey.substring(0, 16)}…] on ${sourceId}`);
     } catch (error) {
       logger.error('❌ Error sending new MeshCore node notification:', error);
+    }
+  }
+
+  /**
+   * Send a new-destination alert for a Reticulum source (#6341 P3). The caller
+   * (`reticulumNewDestinationAlert`) applies the LXMF filter and the persisted gate.
+   */
+  public async notifyNewReticulumDestination(
+    destinationHash: string,
+    displayName: string,
+    hops: number | null,
+    sourceId: string,
+    sourceName: string,
+    /** Destinations the new-node alert gate dropped since the last alert (appended as "(+N more)"). */
+    suppressedCount?: number
+  ): Promise<void> {
+    try {
+      const hopsText = hops !== null && hops !== undefined ? ` (${hops} ${hops === 1 ? 'hop' : 'hops'})` : '';
+      const moreText = newNodeOverflowSuffix(suppressedCount);
+      const title = 'New Reticulum Destination Detected';
+      const payload: NotificationPayload = {
+        title,
+        body: `${displayName} detected by ${sourceName}${hopsText}${moreText}`,
+        type: 'info',
+        sourceId,
+        sourceName,
+        dedup: {
+          key: `reticulum-new-node:${destinationHash}`,
+          merged: (names) => ({ title, body: `${displayName} detected by ${names.join(', ')}${hopsText}${moreText}` }),
+        },
+      };
+
+      await Promise.allSettled([
+        pushNotificationService.broadcastToPreferenceUsers('notifyOnNewNode', payload, undefined, sourceId),
+        appriseNotificationService.broadcastToPreferenceUsers('notifyOnNewNode', payload, undefined, sourceId),
+        desktopNotificationService.broadcastToPreferenceUsers('notifyOnNewNode', payload, sourceId)
+      ]);
+
+      logger.info(`📤 Sent new Reticulum destination notification for ${displayName} [${destinationHash.substring(0, 16)}] on ${sourceId}`);
+    } catch (error) {
+      logger.error('❌ Error sending new Reticulum destination notification:', error);
     }
   }
 

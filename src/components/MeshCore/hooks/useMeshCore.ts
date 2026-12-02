@@ -16,6 +16,8 @@
  * `enabled: false` short-circuits all fetches; used to honour permission
  * gates that should suppress polling entirely.
  */
+import type { PathSuggestion } from '../../../server/services/meshcorePathSuggester.js';
+import { parseUsableSenderNames } from './parseUsableSenderNames';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useCsrfFetch } from '../../../hooks/useCsrfFetch';
@@ -24,6 +26,7 @@ import { useWebSocketContext } from '../../../contexts/WebSocketContext';
 import { useToast } from '../../ToastContainer';
 import { isTxDisabledBody } from '../../../utils/txDisabled';
 import { parseJsonResponse } from '../../../utils/parseJsonResponse';
+import { senderNameErrorMessage } from '../senderNameErrors';
 import { buildOptimisticReaction } from '../meshcoreReactionClient';
 import { mergeMeshCoreHeardBy } from '../../../utils/meshcoreHeardBy';
 import { createNeighboursFetchActions, type MeshCoreNeighboursFetchActions } from './meshcoreNeighboursFetchApi';
@@ -319,6 +322,11 @@ export interface MeshCoreMessage {
    */
   filtered?: 'ignore' | 'block';
   /**
+   * Live socket copy only (#6579): an old room post pulled again by "Clear
+   * stored posts & re-sync". Shown, but plays no sound.
+   */
+  resynced?: boolean;
+  /**
    * MeshMonitor's own wall clock (ms) at the moment this message was created or
    * observed — NOT the sender's clock.
    *
@@ -395,7 +403,16 @@ export interface RoomSyncConfig {
   /** Consecutive failed scheduled syncs; 0 once one succeeds. */
   failureCount: number;
   lastError: RoomSyncFailureReason | null;
+  /** Last "Clear stored posts & re-sync" (epoch ms), or null (#6579). */
+  lastClearAt?: number | null;
+  /** Cooldown between two clears of one room, from the server (#6579). */
+  clearCooldownMs?: number;
 }
+
+/** Result of "Clear stored posts & re-sync" (#6579). */
+export type ClearRoomPostsResult =
+  | { success: true; deleted: number; resyncQueued: boolean; clearedAt: number; nextAllowedAt: number }
+  | { success: false; error: string; code?: string; retryAfterSeconds?: number };
 
 /** Response of `addContactToDevice` (#5349). `code` is the server's machine
  *  code on failure — `CONTACT_TABLE_FULL_CONFIRM` means "ask the user, then
@@ -425,6 +442,13 @@ export interface SenderNamePolicy {
   allowedNames: string[];
 }
 
+/** Sender names a sender may pick for a channel send (#6341 P4). */
+export interface UsableSenderNames {
+  enabled: boolean;
+  allowedNames: string[];
+  firmwareSupported: boolean;
+}
+
 export interface MeshCoreActions {
   connect: () => Promise<boolean>;
   disconnect: () => Promise<void>;
@@ -443,6 +467,8 @@ export interface MeshCoreActions {
    *  `outPath` is a comma-separated hex chain ("a3,7f,02"); empty string
    *  sets a zero-hop direct path. Requires nodes:write. */
   setContactOutPath: (publicKey: string, outPath: string, hashBytes?: 1 | 2 | 3) => Promise<boolean>;
+  /** Suggest a DM path to a contact from stored evidence (#6634). Null on any failure. */
+  suggestContactPath: (publicKey: string) => Promise<PathSuggestion | null>;
   /** Send a trace-path diagnostic along the contact's cached forwarding
    *  route and return per-hop SNR data. Resolves `null` on failure. */
   traceContactPath: (publicKey: string, opts?: { autoReturn?: boolean }) => Promise<TracePathResult | TracePathTimeout | null>;
@@ -469,6 +495,8 @@ export interface MeshCoreActions {
   /** Read the per-source sender-name override policy (#6282). Null on error. */
   getSenderNamePolicy: () => Promise<SenderNamePolicy | null>;
   /** Replace the per-source sender-name override policy. Returns the stored policy, or null on error. */
+  /** GET sender-names: names usable on a channel send; null when unreadable (no grant, error). */
+  fetchUsableSenderNames: () => Promise<UsableSenderNames | null>;
   setSenderNamePolicy: (policy: SenderNamePolicy) => Promise<SenderNamePolicy | null>;
   /** Read the per-source default MeshCore path hash size (1/2/3 bytes) (#4945). */
   getDefaultPathHashSize: () => Promise<1 | 2 | 3>;
@@ -507,6 +535,11 @@ export interface MeshCoreActions {
   /** Import a contact from a signed advert blob. Refreshes contacts on
    *  success. */
   importContact: (advertBytes: number[]) => Promise<boolean>;
+  /** Import a contact from a MeshCore One contact-share token
+   *  `<PUBKEYHEX:type:name>` into the companion radio (#6370). Same response
+   *  shape as `addContactToDevice`: `CONTACT_TABLE_FULL_CONFIRM` means ask,
+   *  then retry with `confirmFull`. Refreshes contacts on success. */
+  importContactToken: (token: string, confirmFull?: boolean) => Promise<AddContactToDeviceResponse>;
   /** Sync the device's RTC to the server's current time. */
   syncDeviceTime: () => Promise<boolean>;
   /** Query the neighbour list from a remote repeater. */
@@ -544,7 +577,7 @@ export interface MeshCoreActions {
    *  (#3701) for THIS send only — it is not persisted to the channel; the next
    *  send re-asserts the channel/default scope. Omit (or pass `undefined`) for
    *  the normal channel/default resolution. */
-  sendMessage: (text: string, toPublicKey?: string, channelIdx?: number, scope?: string | null) => Promise<boolean>;
+  sendMessage: (text: string, toPublicKey?: string, channelIdx?: number, scope?: string | null, senderName?: string) => Promise<boolean>;
   /** Send an emoji reaction to a message (#5762). Shows an optimistic chip at once;
    *  resolves `true` when the server sent it. */
   sendReaction: (target: MeshCoreMessage, emoji: string) => Promise<boolean>;
@@ -682,6 +715,8 @@ export interface MeshCoreActions {
   setRoomSyncConfig: (publicKey: string, enabled: boolean, intervalMinutes?: number) => Promise<boolean>;
   /** Get current room sync config. */
   getRoomSyncConfig: (publicKey: string) => Promise<RoomSyncConfig | null>;
+  /** Clear this room's stored posts and reset the radio's sync cursor (#6579). */
+  clearRoomPosts: (publicKey: string) => Promise<ClearRoomPostsResult>;
 }
 
 /**
@@ -1539,6 +1574,16 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
     }
   }, [mcPrefix, csrfFetch]);
 
+  const fetchUsableSenderNames = useCallback(async (): Promise<UsableSenderNames | null> => {
+    try {
+      const response = await csrfFetch(`${mcPrefix}/sender-names`);
+      const data = await parseJsonResponse(response);
+      return parseUsableSenderNames(data);
+    } catch (_err) {
+      return null;
+    }
+  }, [mcPrefix, csrfFetch]);
+
   const setSenderNamePolicy = useCallback(async (policy: SenderNamePolicy): Promise<SenderNamePolicy | null> => {
     try {
       const response = await csrfFetch(`${mcPrefix}/config/sender-names`, {
@@ -1889,6 +1934,16 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
     }
   }, [mcPrefix, csrfFetch, reportTxDisabled]);
 
+  const suggestContactPath = useCallback(async (publicKey: string): Promise<PathSuggestion | null> => {
+    try {
+      const response = await csrfFetch(`${mcPrefix}/contacts/${encodeURIComponent(publicKey)}/suggested-path`);
+      const data = await parseJsonResponse(response);
+      return data?.success ? (data.data as PathSuggestion) : null;
+    } catch {
+      return null;
+    }
+  }, [csrfFetch, mcPrefix]);
+
   const setContactOutPath = useCallback(async (publicKey: string, outPath: string, hashBytes: 1 | 2 | 3 = 1): Promise<boolean> => {
     try {
       const response = await csrfFetch(
@@ -2157,6 +2212,34 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
     } catch (_err) {
       setError('Failed to import contact');
       return false;
+    }
+  }, [mcPrefix, csrfFetch, refreshContacts]);
+
+  const importContactToken = useCallback(async (
+    token: string,
+    confirmFull = false,
+  ): Promise<AddContactToDeviceResponse> => {
+    try {
+      const response = await csrfFetch(`${mcPrefix}/contacts/import-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, confirmFull }),
+      });
+      const body = await parseJsonResponse(response);
+      if (!body.success) {
+        return {
+          success: false,
+          code: body.code,
+          error: body.error,
+          count: body.count,
+          maxContacts: body.maxContacts,
+        };
+      }
+      const data = (body.data ?? {}) as { status?: string; count?: number; maxContacts?: number | null; evicted?: string[] };
+      await refreshContacts();
+      return { success: true, ...data };
+    } catch (_err) {
+      return { success: false, error: 'Network error' };
     }
   }, [mcPrefix, csrfFetch, refreshContacts]);
 
@@ -2434,7 +2517,7 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
     }
   }, [mcPrefix, csrfFetch, reportTxDisabled]);
 
-  const sendMessage = useCallback(async (text: string, toPublicKey?: string, channelIdx?: number, scope?: string | null): Promise<boolean> => {
+  const sendMessage = useCallback(async (text: string, toPublicKey?: string, channelIdx?: number, scope?: string | null, senderName?: string): Promise<boolean> => {
     if (!text.trim()) return false;
     try {
       const response = await csrfFetch(`${mcPrefix}/messages/send`, {
@@ -2447,6 +2530,8 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
           // Only include the override when explicitly provided; omitting the key
           // lets the backend resolve the channel/default scope as usual (#3701).
           ...(scope !== undefined ? { scope } : {}),
+          // Only when a name is picked (#6341 P4); omitted = the node's own name.
+          ...(senderName ? { senderName } : {}),
         }),
       });
       const data = await parseJsonResponse(response);
@@ -2455,13 +2540,13 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
         return true;
       }
       if (reportTxDisabled(response.status, data)) return false;
-      setError(data.error || 'Failed to send message');
+      setError(senderNameErrorMessage(data.code, t) ?? data.error ?? 'Failed to send message');
       return false;
     } catch (_err) {
       setError('Failed to send message');
       return false;
     }
-  }, [mcPrefix, csrfFetch, fetchMessages, reportTxDisabled]);
+  }, [mcPrefix, csrfFetch, fetchMessages, reportTxDisabled, t]);
 
   // ----- Message deletion / purge (#3981) -----
   // Each does an optimistic local prune; the server also broadcasts a
@@ -2909,11 +2994,41 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
           intervalMinutes: data.intervalMinutes,
           failureCount: data.failureCount ?? 0,
           lastError: data.lastError ?? null,
+          lastClearAt: typeof data.lastClearAt === 'number' ? data.lastClearAt : null,
+          clearCooldownMs: typeof data.clearCooldownMs === 'number' ? data.clearCooldownMs : undefined,
         };
       }
       return null;
     } catch (_err) {
       return null;
+    }
+  }, [mcPrefix, csrfFetch]);
+
+  const clearRoomPosts = useCallback(async (publicKey: string): Promise<ClearRoomPostsResult> => {
+    try {
+      const response = await csrfFetch(`${mcPrefix}/rooms/clear-posts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ publicKey }),
+      });
+      const data = await parseJsonResponse(response);
+      if (data.success && data.data) {
+        return {
+          success: true,
+          deleted: Number(data.data.deleted) || 0,
+          resyncQueued: data.data.resyncQueued === true,
+          clearedAt: Number(data.data.clearedAt) || 0,
+          nextAllowedAt: Number(data.data.nextAllowedAt) || 0,
+        };
+      }
+      return {
+        success: false,
+        error: data.error || 'Failed to clear room posts',
+        code: data.code,
+        retryAfterSeconds: typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
+      };
+    } catch (_err) {
+      return { success: false, error: 'Failed to clear room posts' };
     }
   }, [mcPrefix, csrfFetch]);
 
@@ -2952,6 +3067,7 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
       getDefaultScope,
       setDefaultScope,
       getSenderNamePolicy,
+      fetchUsableSenderNames,
       setSenderNamePolicy,
       getDefaultPathHashSize,
       setDefaultPathHashSize,
@@ -2961,6 +3077,7 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
       deleteSavedRegion,
       shareContact,
       setContactOutPath,
+      suggestContactPath,
       traceContactPath,
       pingContactZeroHop,
       removeContact,
@@ -2970,6 +3087,7 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
       setNodePositionOverride,
       exportContact,
       importContact,
+      importContactToken,
       syncDeviceTime,
       getNeighbours,
       rebootDevice,
@@ -3028,6 +3146,7 @@ export function useMeshCore(options: UseMeshCoreOptions): UseMeshCoreState {
       forgetRoomCredential,
       getRoomSyncConfig,
       setRoomSyncConfig,
+      clearRoomPosts,
     },
   };
 }

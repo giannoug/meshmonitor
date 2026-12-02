@@ -25,10 +25,11 @@
  *    receptions, so this is a pure view filter).
  */
 
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useShellEmbedded } from '../contexts/ShellContext';
 import { useTranslation } from 'react-i18next';
+import { previewMessageText } from '../utils/imageMessage';
 import { renderMessageWithLinks } from '../utils/linkRenderer';
 import { senderLabel, shortSenderLabel } from './unifiedSenderLabels';
 import { formatTime, formatTimeWithSeconds } from './unifiedTimeFormat';
@@ -47,19 +48,26 @@ import {
   MeshCoreUnmatchedReaction,
 } from '../components/MeshCore/MeshCoreReactionChips';
 import HopBadge from '../components/unified/HopBadge';
+import UnifiedSendComposer, { type UnifiedSendTarget } from '../components/unified/UnifiedSendComposer';
+import { MessageStatusIndicator } from '../components/MessageStatusIndicator';
+import { useUnifiedSenders, sendersForChannel } from '../hooks/useUnifiedSenders';
+import { rowActionAvailability } from './unifiedRowActions';
+import rowStyles from './UnifiedMessageRow.module.css';
+import { createComposeDraftStore, type ComposeDraftStore } from '../contexts/composeDraftStore';
 import { MeshCoreClockOffset } from '../components/MeshCore/MeshCoreClockOffset';
 import { meshcoreClockOffsetMs } from '../utils/meshcoreMessageTime';
 import { messageRowPropsEqual } from '../components/messages/messageRowSupport';
 import type { ReactionChip } from '../components/MeshCore/meshcoreReactionGroups';
 import MessageExportDialog from '../components/MessageExportDialog/MessageExportDialog';
 import WorkspaceBanner from '../components/WorkspaceBanner/WorkspaceBanner';
+import { usePublicInstanceView } from '../hooks/usePublicInstanceView';
 import {
   channelTag,
   formatDateDivider,
   useUnifiedFeedScroll,
   useUnifiedMessagesFeed,
-  type UnifiedMessage,
 } from './useUnifiedMessagesFeed';
+import type { UnifiedMessage } from './unifiedMessageTypes';
 
 const NO_UNIFIED_MESSAGES: UnifiedMessage[] = [];
 const NO_CHIPS: ReactionChip[] = [];
@@ -75,6 +83,25 @@ interface UnifiedMessageRowProps {
   replyPreview: ReplyPreviewState<UnifiedMessage>;
   chips: ReactionChip[];
   onOpen: (msg: UnifiedMessage) => void;
+  /** Reply / tapback offered on this row (#3045 P3). Booleans keep the memo cheap. */
+  canReply: boolean;
+  canReact: boolean;
+  onReply: (msg: UnifiedMessage) => void;
+  onReact: (msg: UnifiedMessage) => void;
+}
+
+/** Delivery icon for our own sent rows. Own component so its hooks sit before no early return. */
+function UnifiedDeliveryStatus({ msg }: { msg: UnifiedMessage }) {
+  const { deliveryState, ackFailed, routingErrorReceived, createdAt } = msg;
+  const message = useMemo(
+    () => ({ deliveryState, ackFailed, routingErrorReceived, timestamp: new Date(createdAt) }),
+    [deliveryState, ackFailed, routingErrorReceived, createdAt],
+  );
+  return (
+    <span className={rowStyles.status}>
+      <MessageStatusIndicator message={message} />
+    </span>
+  );
 }
 
 /**
@@ -91,6 +118,10 @@ const UnifiedMessageRow = memo(function UnifiedMessageRow({
   replyPreview,
   chips,
   onOpen,
+  canReply,
+  canReact,
+  onReply,
+  onReact,
 }: UnifiedMessageRowProps) {
   const { t } = useTranslation();
   // Left border = mesh protocol (#5744). Every reception of one packet
@@ -114,7 +145,7 @@ const UnifiedMessageRow = memo(function UnifiedMessageRow({
   }
 
   return (
-    <div>
+    <div className={rowStyles.row}>
       {divider}
       <div
         className={`unified-msg-card unified-msg-card--clickable ${protocolStripe.stripe}`}
@@ -163,12 +194,25 @@ const UnifiedMessageRow = memo(function UnifiedMessageRow({
             </span>
           )}
           <span className="unified-msg-card__sender">{senderLabel(msg)}</span>
+          {msg.isAutomation && (
+            <span
+              className="unified-msg-card__automation"
+              title={t('messages.sent_by_automation', 'Sent by an automation')}
+              aria-label={t('messages.sent_by_automation', 'Sent by an automation')}
+              role="img"
+            >
+              <UiIcon name="bot" size={14} />
+            </span>
+          )}
           <span className="unified-msg-card__time">
             {formatTime(msg.timestamp)}
             {msg.senderTimestamp !== undefined && (
               <MeshCoreClockOffset offsetMs={meshcoreClockOffsetMs(msg.createdAt, msg.senderTimestamp)} />
             )}
           </span>
+          {(msg.deliveryState != null || msg.ackFailed || msg.routingErrorReceived) && (
+            <UnifiedDeliveryStatus msg={msg} />
+          )}
         </div>
 
         {replyPreview.kind !== 'none' && (
@@ -180,7 +224,7 @@ const UnifiedMessageRow = memo(function UnifiedMessageRow({
                   {shortSenderLabel(replyPreview.parent)}
                 </span>
                 <span className="unified-reply-preview__text">
-                  {replyPreview.parent.text || t('unified.no_text')}
+                  {previewMessageText(replyPreview.parent.text, t('messages.image_message', 'Image')) || t('unified.no_text')}
                 </span>
               </>
             ) : (
@@ -212,6 +256,32 @@ const UnifiedMessageRow = memo(function UnifiedMessageRow({
         )}
         <MeshCoreReactionChips chips={chips} />
       </div>
+      {(canReply || canReact) && (
+        <div className={rowStyles.actions}>
+          {canReply && (
+            <button
+              type="button"
+              className={rowStyles.action}
+              title={t('unified.reply.button_title', 'Reply')}
+              aria-label={t('unified.reply.button_title', 'Reply')}
+              onClick={() => onReply(msg)}
+            >
+              <UiIcon name="reply" size={14} />
+            </button>
+          )}
+          {canReact && (
+            <button
+              type="button"
+              className={rowStyles.action}
+              title={t('unified.react.button_title', 'React')}
+              aria-label={t('unified.react.button_title', 'React')}
+              onClick={() => onReact(msg)}
+            >
+              <UiIcon name="reaction" size={14} />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }, messageRowPropsEqual);
@@ -223,7 +293,9 @@ export default function UnifiedMessagesPage() {
   // Inside the Workspace shell (#6365) the shell owns the back navigation.
   const embedded = useShellEmbedded();
   const { t } = useTranslation();
+  const publicView = usePublicInstanceView();
   const {
+    isAuthenticated,
     canReadAnyMessages,
     selectedChannel,
     setSelectedChannel,
@@ -247,6 +319,7 @@ export default function UnifiedMessagesPage() {
   } = useUnifiedMessagesFeed();
   const [statsFor, setStatsFor] = useState<UnifiedMessage | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [target, setTarget] = useState<UnifiedSendTarget | null>(null);
 
   // Uses the shared lookup rather than re-deriving the index here, so the
   // "one SOURCE_COLORS" invariant holds at the implementation level and not
@@ -257,13 +330,41 @@ export default function UnifiedMessagesPage() {
     [sourcesInView]
   );
 
-  const { scrollRef, handleScroll, sentinelRef } = useUnifiedFeedScroll({
+  const { scrollRef, handleScroll, sentinelRef, wasAtBottomRef } = useUnifiedFeedScroll({
     feedMessages,
     selectedChannel,
     hasNextPage,
     isFetchingNextPage,
     fetchNextPage,
   });
+  // One draft per channel, so text never crosses channels (#3045 P2).
+  const draftStoresRef = useRef(new Map<string, ComposeDraftStore>());
+  const draftStoreFor = (name: string): ComposeDraftStore => {
+    let store = draftStoresRef.current.get(name);
+    if (!store) {
+      store = createComposeDraftStore();
+      draftStoresRef.current.set(name, store);
+    }
+    return store;
+  };
+  const handleSent = useCallback(() => {
+    wasAtBottomRef.current = true;
+  }, [wasAtBottomRef]);
+  const showComposer =
+    isAuthenticated &&
+    !publicView.active &&
+    canReadAnyMessages &&
+    !!selectedChannel &&
+    selectedChannel !== ALL_CHANNELS_PARAM;
+  // Reply / tapback availability per row, from the same senders query the composer reads.
+  const { data: senderChannels } = useUnifiedSenders(showComposer);
+  const channelSenders = useMemo(
+    () => (showComposer ? sendersForChannel(senderChannels, selectedChannel) : []),
+    [showComposer, senderChannels, selectedChannel],
+  );
+  const handleReply = useCallback((msg: UnifiedMessage) => setTarget({ mode: 'reply', msg }), []);
+  const handleReact = useCallback((msg: UnifiedMessage) => setTarget({ mode: 'react', msg }), []);
+  const handleClearTarget = useCallback(() => setTarget(null), []);
 
   // ── Render ────────────────────────────────────────────────────────────
 
@@ -301,6 +402,7 @@ export default function UnifiedMessagesPage() {
             onChange={(e) => {
               setSelectedChannel(e.target.value);
               writeStoredUnifiedChannel(e.target.value);
+              setTarget(null);
             }}
             disabled={loadingChannels || channels.length === 0}
             aria-label={t('unified.messages.channel_aria')}
@@ -332,7 +434,7 @@ export default function UnifiedMessagesPage() {
             ))}
           </select>
 
-          {canReadAnyMessages && (
+          {canReadAnyMessages && !publicView.active && (
             <button
               type="button"
               className="unified-header__back"
@@ -401,6 +503,7 @@ export default function UnifiedMessagesPage() {
             const dateLabel = formatDateDivider(msg.timestamp, t);
             const showDivider = dateLabel !== lastDateLabel;
             if (showDivider) lastDateLabel = dateLabel;
+            const actions = rowActionAvailability(msg, channelSenders);
             return (
               <UnifiedMessageRow
                 key={msg.dedupKey}
@@ -414,12 +517,27 @@ export default function UnifiedMessagesPage() {
                 replyPreview={resolveReplyPreview(msg.replyId, byPacketId)}
                 chips={mcReactions.chipsByTarget.get(msg.dedupKey) ?? NO_CHIPS}
                 onOpen={openStats}
+                canReply={actions.canReply}
+                canReact={actions.canReact}
+                onReply={handleReply}
+                onReact={handleReact}
               />
             );
           });
         })()}
       </div>
       </div>
+
+      {showComposer && (
+        <UnifiedSendComposer
+          key={selectedChannel}
+          channelName={selectedChannel}
+          draftStore={draftStoreFor(selectedChannel)}
+          onSent={handleSent}
+          target={target}
+          onClearTarget={handleClearTarget}
+        />
+      )}
 
       {/* ── Reception stats modal ───────────────────────────────────────── */}
       {statsFor && (

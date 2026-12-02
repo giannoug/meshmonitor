@@ -13,10 +13,11 @@ import { useIsMobileViewport } from '../hooks/useIsMobileViewport';
 import { Channel } from '../types/device';
 import { MeshMessage } from '../types/message';
 import { ResourceType } from '../types/permission';
-import { MuteMenu } from './notifications/MuteMenu';
+import { MuteMenu, MutedName } from './notifications/MuteMenu';
 import { MarkAllReadButton } from './messages/MarkAllReadButton';
 import { TimeFormat, DateFormat, useSettings, useNotificationMuteSettings } from '../contexts/SettingsContext';
 import { formatPrecisionAccuracy } from '../utils/distance';
+import { isImageMessageText, previewMessageText } from '../utils/imageMessage';
 import apiService, { type ChannelDatabaseEntry } from '../services/api';
 import { getMessageDateSeparator, shouldShowDateSeparator } from '../utils/datetime';
 import { getMessageSortTime } from '../utils/messageSort';
@@ -53,6 +54,8 @@ import {
 } from './messages/messageRowSupport';
 import type { TranslatedMessageState } from './translation/TranslatedMessage';
 import { useScrollToFocusedMessage } from '../hooks/useScrollToFocusedMessage';
+import { MESHTASTIC_MAX_TEXT_BYTES } from '../utils/messageSplitLimits';
+import { PortNum } from '../server/constants/meshtastic.js';
 
 /** The latest handlers behind the stable row callbacks (see `rowActions`). */
 interface RowLatest {
@@ -349,7 +352,7 @@ export default function ChannelsTab({
   const storedTranslationIds = useMemo(
     () =>
       [...(channelMessages[selectedChannel] || [])]
-        .filter((m) => !!m.text)
+        .filter((m) => !!m.text && !isImageMessageText(m.text))
         .sort((a, b) => getMessageSortTime(a) - getMessageSortTime(b))
         .map((m) => m.id),
     [channelMessages, selectedChannel]
@@ -918,7 +921,7 @@ export default function ChannelsTab({
                     <div className="channel-button-content">
                       <div className="channel-button-left">
                         <div className="channel-button-header">
-                          <span className="channel-name">{displayName}</span>
+                          <span className="channel-name"><MutedName muted={isChannelMuted(channelId)}>{displayName}</MutedName></span>
                           <span className="channel-id">#{channelId}</span>
                         </div>
                         <div className="channel-button-indicators">
@@ -1081,7 +1084,7 @@ export default function ChannelsTab({
 
                       // Filter traceroutes from Primary channel (channel 0)
                       if (messageChannel === 0) {
-                        messagesForChannel = messagesForChannel.filter(msg => msg.portnum !== 70);
+                        messagesForChannel = messagesForChannel.filter(msg => msg.portnum !== PortNum.TRACEROUTE_APP);
                       }
 
                       // Sort messages by server-side receipt time (#3187)
@@ -1182,7 +1185,7 @@ export default function ChannelsTab({
                         <div className="reply-indicator">
                           <div className="reply-indicator-content">
                             <div className="reply-indicator-label">{t('channels.replying_to', { name: getNodeName(replyingTo.from) })}</div>
-                            <div className="reply-indicator-text">{replyingTo.text}</div>
+                            <div className="reply-indicator-text">{previewMessageText(replyingTo.text, t('messages.image_message', 'Image'))}</div>
                           </div>
                           <button
                             className="reply-indicator-close"
@@ -1199,6 +1202,7 @@ export default function ChannelsTab({
                         <div className="message-input-container">
                           <MessageComposeInput
                             listId="channel-mention-list"
+                            imageByteLimit={MESHTASTIC_MAX_TEXT_BYTES}
                             textareaRef={channelMessageInputRef}
                             mentionCandidates={mentionCandidates}
                             homoglyphEnabled={homoglyphEnabled}

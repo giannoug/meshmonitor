@@ -112,6 +112,8 @@ import {
   refreshPollCache,
 } from './hooks/connectionCheck';
 import { useConnectionCheckLoop } from './hooks/useConnectionCheckLoop';
+import { useMqttNativeSendStatus } from './hooks/useMqttNativeSendStatus';
+import { getUserDisplayName } from './utils/nodeHelpers';
 
 // Icons and helpers are now imported from utils/
 
@@ -232,7 +234,7 @@ function App() {
   // `isTxDisabled` already accounts for the UDP-broadcast relay path: a radio
   // with TX off but UDP Broadcast on can still send, and reports isUdpRelay
   // instead so the banner stays honest about how packets leave (#4394).
-  const { isTxDisabled, isUdpRelay } = useTxStatus({ baseUrl, sourceId });
+  const { isTxDisabled, isUdpRelay, isTransparentMode } = useTxStatus({ baseUrl, sourceId });
   // MQTT-bridge sources are never gated (different transport, not affected by radio TX state)
   // MQTT broker/bridge sources have no local radio, so every send is gated.
   // The server refuses them with SOURCE_NOT_MESHTASTIC rather than sending
@@ -281,10 +283,6 @@ function App() {
     theme,
     language,
     solarMonitoringEnabled,
-    solarMonitoringLatitude,
-    solarMonitoringLongitude,
-    solarMonitoringAzimuth,
-    solarMonitoringDeclination,
     tapbackEmojis,
     setMaxNodeAgeHours,
     setInactiveNodeThresholdHours,
@@ -307,10 +305,6 @@ function App() {
     setIconStyle,
     setLanguage,
     setSolarMonitoringEnabled,
-    setSolarMonitoringLatitude,
-    setSolarMonitoringLongitude,
-    setSolarMonitoringAzimuth,
-    setSolarMonitoringDeclination,
     overlayColors: schemeColors,
     // showIncompleteNodes moved here from UIContext (#4412 Phase 3 WP3) —
     // still needed to pass down to MessagesTab below.
@@ -362,6 +356,20 @@ function App() {
     nodeAddress,
     setNodeAddress,
   } = useData();
+
+  // MQTT-native send (#4305): an MQTT source with the feature on may send with
+  // no radio, as its own generated node. It then gets the normal composer, its
+  // sends go to the MQTT-native route, and its node id is "our" node id so DM
+  // conversations line up.
+  const mqttNative = useMqttNativeSendStatus(sourceId, isMqtt);
+  const mqttNativeEnabled = isMqtt && !!mqttNative?.enabled;
+  const mqttNativeNodeId = mqttNativeEnabled ? mqttNative?.identity?.nodeId ?? null : null;
+  useEffect(() => {
+    if (!mqttNativeNodeId) return;
+    localNodeIdRef.current = mqttNativeNodeId;
+    setCurrentNodeId(mqttNativeNodeId);
+  }, [mqttNativeNodeId, setCurrentNodeId]);
+  // Text sends pick the MQTT-native route on an MQTT source in useMeshtasticMessageActions.
 
   // nodes/channels sourced from the poll query cache (#3962 5.4 PR8).
   // queryClient backs the optimistic toggleIgnored/toggleHideFromMap writes
@@ -592,6 +600,7 @@ function App() {
     setAutoAckMessageDirect,
     setAutoAckChannels,
     setAutoAckSkipIncompleteNodes,
+    setAutoAckRespondToAutomation,
     setAutoAckIgnoredNodes,
     setAutoAckMatrix,
     setAutoAckCooldownSeconds,
@@ -623,6 +632,7 @@ function App() {
     setAutoResponderEnabled,
     setAutoResponderTriggers,
     setAutoResponderSkipIncompleteNodes,
+    setAutoResponderRespondToAutomation,
     setAutoKeyManagementEnabled,
     setAutoKeyManagementIntervalMinutes,
     setAutoKeyManagementMaxExchanges,
@@ -803,11 +813,11 @@ function App() {
 
     // If currentNodeId isn't available, use localNodeInfo from /api/config
     if (!localNode && deviceInfo?.localNodeInfo) {
-      return deviceInfo.localNodeInfo.longName;
+      return deviceInfo.localNodeInfo.longName || deviceInfo.localNodeInfo.shortName || undefined;
     }
 
     if (localNode && localNode.user) {
-      return localNode.user.longName;
+      return localNode.user.longName || localNode.user.shortName || undefined;
     }
 
     return undefined;
@@ -1064,6 +1074,9 @@ function App() {
           if (settings.autoAckSkipIncompleteNodes !== undefined) {
             setAutoAckSkipIncompleteNodes(settings.autoAckSkipIncompleteNodes === 'true');
           }
+          if (settings.autoAckRespondToAutomation !== undefined) {
+            setAutoAckRespondToAutomation(settings.autoAckRespondToAutomation === 'true');
+          }
 
           if (settings.autoAckIgnoredNodes !== undefined) {
             setAutoAckIgnoredNodes(settings.autoAckIgnoredNodes);
@@ -1189,6 +1202,9 @@ function App() {
 
           if (settings.autoResponderSkipIncompleteNodes !== undefined) {
             setAutoResponderSkipIncompleteNodes(settings.autoResponderSkipIncompleteNodes === 'true');
+          }
+          if (settings.autoResponderRespondToAutomation !== undefined) {
+            setAutoResponderRespondToAutomation(settings.autoResponderRespondToAutomation === 'true');
           }
 
           // Auto key management settings
@@ -2325,7 +2341,7 @@ function App() {
         onNodeClick={isMqtt ? undefined : handleNodeClick}
         sourceName={sourceName}
         onBackToSources={sourceId ? () => navigate('/', { state: { showList: true } }) : undefined}
-        mqttReadOnly={isMqttBridge}
+        mqttReadOnly={isMqttBridge && !mqttNativeEnabled}
         // Quick-status pill (#5616): Meshtastic device sources only, for a
         // signed-in user who may write that source's configuration, while the
         // node is connected.
@@ -2344,6 +2360,7 @@ function App() {
         // radio at all, so the disabled controls' tooltip explains it instead.
         isTxDisabled={isTxDisabled && !isMqtt}
         isUdpRelay={isUdpRelay}
+        isTransparentMode={isTransparentMode && !isMqtt && !isMeshCoreSource}
         isMeshCore={isMeshCoreSource}
         configIssues={configIssues}
         updateAvailable={updateAvailable}
@@ -2471,7 +2488,7 @@ function App() {
         onSearchClick={() => setIsSearchOpen(true)}
         onConfigSearchClick={() => openConfigSearchRef.current?.()}
         hasReadableVirtualChannels={channelDatabaseEntries.length > 0}
-        mqttReadOnly={isMqttBridge}
+        mqttReadOnly={isMqttBridge && !mqttNativeEnabled}
         hideDeviceConfig={isMqtt}
       />}
 
@@ -2704,12 +2721,6 @@ function App() {
                     theme={theme}
                     language={language}
                     solarMonitoringEnabled={solarMonitoringEnabled}
-                    solarMonitoringLatitude={solarMonitoringLatitude}
-                    solarMonitoringLongitude={solarMonitoringLongitude}
-                    solarMonitoringAzimuth={solarMonitoringAzimuth}
-                    solarMonitoringDeclination={solarMonitoringDeclination}
-                    currentNodeId={currentNodeId}
-                    nodes={nodes}
                     baseUrl={baseUrl}
                     onMaxNodeAgeChange={setMaxNodeAgeHours}
                     onInactiveNodeThresholdHoursChange={setInactiveNodeThresholdHours}
@@ -2731,10 +2742,6 @@ function App() {
                     onIconStyleChange={setIconStyle}
                     onLanguageChange={setLanguage}
                     onSolarMonitoringEnabledChange={setSolarMonitoringEnabled}
-                    onSolarMonitoringLatitudeChange={setSolarMonitoringLatitude}
-                    onSolarMonitoringLongitudeChange={setSolarMonitoringLongitude}
-                    onSolarMonitoringAzimuthChange={setSolarMonitoringAzimuth}
-                    onSolarMonitoringDeclinationChange={setSolarMonitoringDeclination}
                   />
                   )}
                 </SaveBarGroup>
@@ -2787,7 +2794,7 @@ function App() {
             channelMessagesContainerRef={channelMessagesContainerRef}
             focusMessageId={focusMessageId}
             onFocusMessageHandled={() => setFocusMessageId(null)}
-            mqttReadOnly={isMqttBridge}
+            mqttReadOnly={isMqttBridge && !mqttNativeEnabled}
             txDisabled={txGated}
             txDisabledTooltip={txDisabledTooltip}
           />
@@ -2859,7 +2866,7 @@ function App() {
             dmMessagesContainerRef={dmMessagesContainerRef}
             focusMessageId={focusMessageId}
             onFocusMessageHandled={() => setFocusMessageId(null)}
-            mqttReadOnly={isMqttBridge}
+            mqttReadOnly={isMqttBridge && !mqttNativeEnabled}
             txDisabled={txGated}
             txDisabledTooltip={txDisabledTooltip}
             toggleIgnored={toggleIgnored}
@@ -2968,7 +2975,7 @@ function App() {
           .map(ch => ({ id: ch.id, name: ch.name }))}
         nodes={nodes.map(n => ({
           nodeId: n.user?.id || String(n.nodeNum),
-          longName: n.user?.longName || `!${n.nodeNum.toString(16)}`,
+          longName: getUserDisplayName(n.user, n.nodeNum),
           shortName: n.user?.shortName || '????',
         }))}
         canSearchDms={hasPermission('messages', 'read')}

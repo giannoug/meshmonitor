@@ -498,8 +498,8 @@ check "GET /api/news/unread" "$(api GET /api/news/unread)" 200
 echo ""
 echo -e "${BLUE}=== Solar ===${NC}"
 
-check "GET /api/solar/estimates" "$(api GET /api/solar/estimates)" 200
-check "GET /api/solar/estimates/range" "$(api GET '/api/solar/estimates/range?start=0&end=9999999999999')" 200
+check "GET /api/solar/irradiance" "$(api GET "/api/solar/irradiance?sourceId=$SOURCE_ID&nodeId=!00000001&start=0&end=86400")" 200
+check "GET /api/solar/usage" "$(api GET /api/solar/usage)" 200
 
 # ─── Push Notifications ───────────────────────────────────
 
@@ -679,8 +679,8 @@ except Exception as e:
   # The legacy root shape (/api/v1/nodes etc.) was removed in 4.14 (#4117,
   # commit 6399407d); those paths now 404. Per-source resources live under
   # /api/v1/sources/{sourceId}/..., and `default` is the alias attachSource
-  # resolves to the oldest source. Only the version index, channel-database,
-  # solar and docs remain at the root.
+  # resolves to the oldest source. Only the version index, channel-database
+  # and docs remain at the root.
   V1S="/api/v1/sources/default"
 
   check_v1 "GET /api/v1" "/api/v1" "'version' in data or 'success' in data"
@@ -694,8 +694,7 @@ except Exception as e:
   check_v1 "GET $V1S/network/direct-neighbors" "$V1S/network/direct-neighbors" "'success' in data or isinstance(data, dict)"
   check_v1 "GET $V1S/packets" "$V1S/packets" "'success' in data and 'data' in data"
   check_v1 "GET /api/v1/channel-database" "/api/v1/channel-database" "'success' in data and 'data' in data"
-  check "GET /api/v1/solar" "$(v1 GET /api/v1/solar)" 200
-  check "GET /api/v1/solar/range" "$(v1 GET '/api/v1/solar/range?start=0&end=9999999999999')" 200
+  check "GET $V1S/solar" "$(v1 GET "$V1S/solar?nodeId=!00000001")" 200
   check "GET $V1S/messages/search?q=test" "$(v1 GET "$V1S/messages/search?q=test")" 200
   check "GET /api/v1/docs/openapi.json" "$(v1 GET /api/v1/docs/openapi.json)" 200
   check "GET /api/v1/docs/openapi.yaml" "$(v1 GET /api/v1/docs/openapi.yaml)" 200

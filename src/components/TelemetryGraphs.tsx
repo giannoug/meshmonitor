@@ -6,9 +6,9 @@ import { type TemperatureUnit, formatTemperature, isTemperatureType } from '../u
 import { logger } from '../utils/logger';
 import { useToast } from './ToastContainer';
 import { useCsrfFetch } from '../hooks/useCsrfFetch';
-import { useTelemetry, useSolarEstimates, type TelemetryData } from '../hooks/useTelemetry';
+import { useTelemetry, useSolarIrradiance, type TelemetryData } from '../hooks/useTelemetry';
 import { useFavorites, useToggleFavorite } from '../hooks/useFavorites';
-import { formatChartAxisTimestamp, formatTime } from '../utils/datetime';
+import { formatChartAxisTimestamp, formatInTimeZone, formatTime } from '../utils/datetime';
 import { useSettings, type TimeFormat } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
 import { ChartData } from '../types/ui';
@@ -32,17 +32,33 @@ import {
 import { downloadTelemetryCsv, resolveSeriesDisplay } from '../utils/telemetrySeriesDisplay';
 import { TELEMETRY_RANGE_PRESETS, TELEMETRY_RETENTION_HOURS } from '../utils/telemetryRangePresets';
 import { UiIcon } from './icons';
+import SolarCredit from './SolarCredit';
+import NodeTimezoneControl from './NodeTimezoneControl';
+import { useNodeTimezone } from '../hooks/useNodeTimezone';
+import { formatSunlight } from '../utils/solarGrid';
 import DeviceCounterNote from './DeviceCounterNote';
 import TelemetryOutlierDialog, { type TelemetryOutlierDialogProps } from './TelemetryOutlierDialog/TelemetryOutlierDialog';
 import { isDeviceCounterType } from '../utils/deviceCounters';
 import { isTransportSeriesComponentType } from '../utils/transportSeries';
 import type { TranslateFn } from '../types/translate';
+import { chemistryFor, useBatteryChemistryMap } from '../hooks/useBatteryChemistry';
+import { deriveEstimatedBatteryRows, ESTIMATED_BATTERY_TELEMETRY_TYPE } from '../utils/batteryChemistry';
+
+/** Chart tooltip time label, as `toLocaleString([], …)` drew it before #6523. */
+const TOOLTIP_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+};
 
 /** Telemetry types that represent discrete integer values where fractional display is meaningless */
 const INTEGER_TELEMETRY_TYPES = new Set([
   'sats_in_view',
   'messageHops',
   'batteryLevel',
+  'battery_estimated',
   'numOnlineNodes', 'numTotalNodes',
   'numPacketsTx', 'numPacketsRx', 'numPacketsRxBad',
   'numRxDupe', 'numTxRelay', 'numTxRelayCanceled', 'numTxDropped',
@@ -114,6 +130,7 @@ const prepareChartData = (
   temperatureUnit: TemperatureUnit,
   solarEstimates: Map<number, number>,
   timeFormat: TimeFormat,
+  timeZone: string | undefined,
 ): ChartData[] => {
   // Create a map of all unique timestamps from both telemetry and solar data
   const allTimestamps = new Map<number, ChartData>();
@@ -127,7 +144,7 @@ const prepareChartData = (
     allTimestamps.set(item.timestamp, {
       timestamp: item.timestamp,
       value: isTemperature ? formatTemperature(item.value, 'C', temperatureUnit) : item.value,
-      time: formatTime(new Date(item.timestamp), timeFormat),
+      time: formatTime(new Date(item.timestamp), timeFormat, timeZone),
     });
   });
 
@@ -138,22 +155,22 @@ const prepareChartData = (
     // Use current time with a 5-minute buffer to account for minor clock differences
     const now = maxTelemetryTime + 5 * 60 * 1000;
 
-    solarEstimates.forEach((wattHours, timestamp) => {
+    solarEstimates.forEach((wattsPerM2, timestamp) => {
       // Filter out data outside GLOBAL telemetry time bounds
       // Solar data should never extend the graph range beyond actual telemetry
       if (timestamp < minTelemetryTime || timestamp > now) return;
 
       if (allTimestamps.has(timestamp)) {
         // If telemetry exists at this timestamp, add solar data to it
-        allTimestamps.get(timestamp)!.solarEstimate = wattHours;
+        allTimestamps.get(timestamp)!.solarEstimate = wattsPerM2;
       } else {
         // Create a new point for solar-only data
         // Use null (not undefined) - Line will connect over these with connectNulls={true}
         allTimestamps.set(timestamp, {
           timestamp,
           value: null, // null = solar-only (will be skipped by Line with connectNulls)
-          time: formatTime(new Date(timestamp), timeFormat),
-          solarEstimate: wattHours,
+          time: formatTime(new Date(timestamp), timeFormat, timeZone),
+          solarEstimate: wattsPerM2,
         });
       }
     });
@@ -206,6 +223,7 @@ const groupByType = (data: TelemetryData[]): Map<string, TelemetryData[]> => {
 // Telemetry types that should show solar by default (power/environmental)
 const SOLAR_DEFAULT_ON_TYPES = new Set([
   'batteryLevel',
+  'battery_estimated',
   'voltage',
   'ch1Voltage',
   'ch1Current',
@@ -265,6 +283,8 @@ interface TelemetryGraphWidgetProps {
   getTelemetryLabel: (type: string) => string;
   getColor: (type: string) => string;
   timeFormat: TimeFormat;
+  /** The node's zone (#6523); the browser's when undefined. */
+  timeZone: string | undefined;
   hours: number;
   t: TranslateFn;
   canEditSettings: boolean;
@@ -295,6 +315,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
   getTelemetryLabel,
   getColor,
   timeFormat,
+  timeZone,
   hours,
   t,
   canEditSettings,
@@ -339,7 +360,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
   // each parent update and on every chart-width measurement, and this walks
   // (and labels) every point.
   const scaledChartData = useMemo(() => {
-    const chartData = prepareChartData(data, isTemperature, globalMinTime, temperatureUnit, solarEstimates, timeFormat);
+    const chartData = prepareChartData(data, isTemperature, globalMinTime, temperatureUnit, solarEstimates, timeFormat, timeZone);
 
     if (isPaxcounterCombined) {
       const bleByTimestamp = new Map<number, number>();
@@ -370,7 +391,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
     return !isTemperature && display.factor !== 1
       ? chartData.map(d => ({ ...d, value: d.value == null ? d.value : d.value * display.factor }))
       : chartData;
-  }, [data, isTemperature, globalMinTime, temperatureUnit, solarEstimates, timeFormat, isPaxcounterCombined, bleData, display.factor]);
+  }, [data, isTemperature, globalMinTime, temperatureUnit, solarEstimates, timeFormat, timeZone, isPaxcounterCombined, bleData, display.factor]);
 
   const latest = getLatestValue(data);
 
@@ -455,6 +476,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
           >
             <UiIcon name="downloadData" size={15} />
           </button>
+          {type !== ESTIMATED_BATTERY_TELEMETRY_TYPE && (<>
           <button
             className={`favorite-btn ${favorites.has(type) ? 'favorited' : ''}`}
             onClick={createToggleFavorite(type)}
@@ -489,6 +511,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
               </button>
             </div>
           )}
+          </>)}
         </div>
       </div>
 
@@ -503,6 +526,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
             unit={unit}
             color={color}
             timestamp={latest.timestamp}
+            timeZone={timeZone}
             nodeId={nodeId}
             onRangeChange={handleRangeChange}
             canEditRange={canEditSettings}
@@ -518,6 +542,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
             unit={unit}
             color={color}
             timestamp={latest.timestamp}
+            timeZone={timeZone}
             formatValue={display.formatValue}
           />
         ) : (
@@ -533,7 +558,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
               type="number"
               domain={globalTimeRange || ['dataMin', 'dataMax']}
               tick={{ fontSize: 12 }}
-              tickFormatter={timestamp => formatChartAxisTimestamp(timestamp, globalTimeRange, timeFormat)}
+              tickFormatter={timestamp => formatChartAxisTimestamp(timestamp, globalTimeRange, timeFormat, timeZone)}
             />
             <YAxis
               yAxisId="left"
@@ -563,22 +588,15 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
               }}
               labelStyle={{ color: chartColors.text }}
               formatter={(value, name) =>
-                // Leave the solar overlay (watt-hours) untouched; round the
-                // rest (bucket averages are long floats, #4173 review L20).
-                name === 'solarEstimate' || typeof value !== 'number'
-                  ? value
-                  : (display.formatValue ?? formatTelemetryNumber)(value)
+                // Sunlight overlay reads as W/m² (#6523); round the rest
+                // (bucket averages are long floats, #4173 review L20).
+                name === 'solarEstimate'
+                  ? [formatSunlight(value), t('solar.tooltip_label')]
+                  : typeof value !== 'number'
+                    ? value
+                    : (display.formatValue ?? formatTelemetryNumber)(value)
               }
-              labelFormatter={value => {
-                const date = new Date(value);
-                return date.toLocaleString([], {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                });
-              }}
+              labelFormatter={value => formatInTimeZone(new Date(value as number), TOOLTIP_TIME_OPTIONS, timeZone)}
             />
             {getSolarVisibility(type) && solarEstimates.size > 0 && (
               <Area
@@ -636,6 +654,7 @@ const TelemetryGraphWidget: React.FC<TelemetryGraphWidgetProps> = ({
             )}
           </ComposedChart>
         </ResponsiveContainer>
+        {getSolarVisibility(type) && solarEstimates.size > 0 && <SolarCredit />}
         </div>
       )}
     </div>
@@ -712,7 +731,7 @@ const TelemetryGraphs: React.FC<TelemetryGraphsProps> = React.memo(
       sourceId,
     });
 
-    // Calculate time bounds for solar estimates based on telemetry data
+    // Time bounds for the sunlight overlay, from the telemetry window
     const telemetryTimeBounds = useMemo(() => {
       if (telemetryData.length === 0) {
         return null;
@@ -729,13 +748,19 @@ const TelemetryGraphs: React.FC<TelemetryGraphsProps> = React.memo(
       };
     }, [telemetryData]);
 
-    // Fetch solar estimates using TanStack Query
-    const { data: solarEstimates = EMPTY_SOLAR_ESTIMATES } = useSolarEstimates({
+    // This node's Open-Meteo sunlight curve (W/m², #6523)
+    const { data: solarEstimates = EMPTY_SOLAR_ESTIMATES } = useSolarIrradiance({
       baseUrl,
+      sourceId: effectiveSourceId,
+      nodeId,
       startTimestamp: telemetryTimeBounds?.start,
       endTimestamp: telemetryTimeBounds?.end,
-      enabled: !!telemetryTimeBounds,
+      enabled: solarMonitoringEnabled && !!telemetryTimeBounds,
     });
+
+    // The node's zone (#6523): every time on this panel is drawn in it.
+    const { data: nodeTimezone } = useNodeTimezone({ baseUrl, sourceId: effectiveSourceId, nodeId });
+    const timeZone = nodeTimezone?.timeZone;
 
     // Fetch favorites using TanStack Query
     const { data: favorites = new Set<string>() } = useFavorites({
@@ -1002,6 +1027,7 @@ const TelemetryGraphs: React.FC<TelemetryGraphsProps> = React.memo(
     const header = (
       <div className="telemetry-graphs-header">
         <h3 className="telemetry-title">{titleText}</h3>
+        <NodeTimezoneControl baseUrl={baseUrl} sourceId={effectiveSourceId} nodeId={nodeId} timezone={nodeTimezone} />
         {showTimeRangeSelector && (
           <div
             className="telemetry-range-selector"
@@ -1026,7 +1052,13 @@ const TelemetryGraphs: React.FC<TelemetryGraphsProps> = React.memo(
 
     // Memoized so each chart widget gets the same series arrays across renders
     // and its own memoized chart data survives unrelated parent updates.
-    const groupedData = useMemo(() => groupByType(telemetryData), [telemetryData]);
+    // #6600: nodes that report voltage but no battery percent get a derived
+    // "Battery (estimated)" series from the node's battery chemistry.
+    const batteryChemistry = chemistryFor(useBatteryChemistryMap(), nodeId);
+    const groupedData = useMemo(
+      () => groupByType([...telemetryData, ...deriveEstimatedBatteryRows(telemetryData, batteryChemistry)]),
+      [telemetryData, batteryChemistry],
+    );
 
     if (loading) {
       return <div className="telemetry-loading">{t('telemetry.loading')}</div>;
@@ -1188,6 +1220,7 @@ const TelemetryGraphs: React.FC<TelemetryGraphsProps> = React.memo(
                   getTelemetryLabel={getTelemetryLabel}
                   getColor={getColor}
                   timeFormat={timeFormat}
+                  timeZone={timeZone}
                   hours={effectiveHours}
                   t={t}
                   canEditSettings={canEditSettings}
@@ -1204,6 +1237,7 @@ const TelemetryGraphs: React.FC<TelemetryGraphsProps> = React.memo(
             telemetryType={outlierType ?? undefined}
             nodeId={nodeId}
             nodeLabel={nodeId}
+            timeZone={timeZone}
             getTypeLabel={getTelemetryLabel}
             onPurged={() => void refetchTelemetry()}
           />

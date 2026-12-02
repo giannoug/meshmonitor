@@ -33,10 +33,8 @@ export const SERVER_SETTINGS: Record<string, string> = {
   // Task 6.5: Background jobs, Integrations, Security & privacy and Analytics as 13-10 … 13-12 draw them.
   coverage_retention_days: '30',
   solarMonitoringEnabled: '1',
-  solarMonitoringLatitude: '37.98',
-  solarMonitoringLongitude: '23.73',
-  solarMonitoringAzimuth: '180',
-  solarMonitoringDeclination: '35',
+  solarMonitoringGridSize: '0.1',
+  solarMonitoringRefreshHours: '3',
   translationEnabled: 'true',
   translationProvider: 'deepl',
   translationDeeplApiKey: 'deepl-key-0f3a:fx',
@@ -290,7 +288,8 @@ export function serverFixtures(log: ServerLog = newServerLog(), settings: Record
     'POST /api/settings/auto-enrichment/run-now': write({ success: true, data: AUTO_ENRICHMENT_STATUS.lastRunSummary }),
     'GET /api/analysis/mesh-issues/status': read({ success: true, data: MESH_ISSUES_STATUS }),
     'POST /api/analysis/mesh-issues/run-now': write({ success: true, data: { findingCount: 7, durationMs: 900 } }),
-    'POST /api/solar/trigger': write({ success: true, message: 'Solar estimate fetch triggered' }),
+    'POST /api/solar/refresh': write({ success: true }),
+    'GET /api/solar/usage': read({ success: true, data: { activeNodes: 42, freeDailyBudget: 9000, cellsByGrid: { '0.05': 30, '0.1': 12, '0.25': 4, '0.5': 2, '1': 1 } } }),
     // The status follows the stored settings, as the server's does; the key itself never comes back.
     'GET /api/settings/meshwars/status': read(() => ({
       success: true,

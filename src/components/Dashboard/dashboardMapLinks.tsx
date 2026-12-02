@@ -12,7 +12,7 @@ import { isMeshCoreInfrastructureAdvType } from '../MeshCore/meshcoreRole';
 import { isAgedOutAircraft } from '../map/agedOutAircraft';
 import type { NeighborLinkDescriptor } from '../map/layers/NeighborLinksLayer';
 import { resolveMapEndpoint } from '../../utils/nodeHelpers';
-import { snrToNeighborOpacity, dedupByUnorderedPair } from '../../utils/neighborLinks';
+import { snrToNeighborOpacity, pairNeighborRecords } from '../../utils/neighborLinks';
 import {
   hopTransportClass,
   segmentPassesTransportFilter,
@@ -66,8 +66,8 @@ export function passesDashboardAgeGate(n: AnyNode, { ageCutoffTime, infraCutoffT
  * to a currently-visible MeshCore node. Endpoints are filtered through the
  * same node pipeline, so links to a hidden node (stale / ignored / RF off)
  * naturally drop out. Deduped by the unordered {publicKey, neighborPublicKey}
- * pair (shared `dedupByUnorderedPair`, #4047 Phase 7 WP7) so the same link
- * reported by multiple sources (Unified view) draws once. Emits descriptors
+ * pair (shared `pairNeighborRecords`, #6403; freshest direction wins) so the
+ * same link reported by multiple sources (Unified view) draws once. Emits descriptors
  * for the shared `NeighborLinksLayer` — fixed cyan/dashed look, no popup.
  */
 export function dashboardMeshCoreNeighborLinks(
@@ -80,6 +80,8 @@ export function dashboardMeshCoreNeighborLinks(
     a: [number, number];
     b: [number, number];
     snr: number | null;
+    lastHeardSecs: number | null;
+    timestamp: number | null;
   }[] = [];
   for (const e of (meshcoreNeighbors ?? [])) {
     const pk = e?.publicKey;
@@ -88,15 +90,20 @@ export function dashboardMeshCoreNeighborLinks(
     const a = positionByPublicKey.get(pk);
     const b = positionByPublicKey.get(npk);
     if (!a || !b) continue;
-    withPositions.push({ publicKey: pk, neighborPublicKey: npk, a, b, snr: e?.snr ?? null });
+    withPositions.push({
+      publicKey: pk,
+      neighborPublicKey: npk,
+      a,
+      b,
+      snr: e?.snr ?? null,
+      lastHeardSecs: e?.lastHeardSecs ?? null,
+      timestamp: e?.timestamp ?? null,
+    });
   }
-  const deduped = dedupByUnorderedPair(
-    withPositions,
-    (x) => x.publicKey,
-    (x) => x.neighborPublicKey,
-  );
-  return deduped.map(({ publicKey: pk, neighborPublicKey: npk, a, b, snr }) => {
-    const pairKey = pk < npk ? `${pk}~${npk}` : `${npk}~${pk}`;
+  // #6403: pick the freshest direction per pair (not the first row), so the
+  // link's opacity no longer flips between a stale and a current SNR.
+  return pairNeighborRecords(withPositions).map(({ pairKey, primary }) => {
+    const { a, b, snr } = primary;
     const positions: [[number, number], [number, number]] = [a, b];
     return {
       key: `mc-neighbor-${pairKey}`,

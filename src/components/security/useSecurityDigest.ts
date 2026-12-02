@@ -6,9 +6,15 @@
  * and send time are global, as the scheduler is. Send now posts the digest to
  * the Apprise URL from the server; nothing goes on the mesh.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import api from '../../services/api';
+import type { DigestPreviewData } from './SecurityDigestPreview';
+
+/** The per-source digest settings as one comparable string. */
+function digestSnapshot(appriseUrl: string, reportType: string, suppressEmpty: boolean, format: string): string {
+  return JSON.stringify([appriseUrl, reportType, suppressEmpty, format]);
+}
 
 export function useSecurityDigest(sourceId: string | null | undefined) {
   const { t } = useTranslation();
@@ -21,6 +27,15 @@ export function useSecurityDigest(sourceId: string | null | undefined) {
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [preview, setPreview] = useState<DigestPreviewData | null>(null);
+  // The per-source keys as last loaded or saved. Preview and Send Now both use
+  // the SAVED settings, so the preview says so while the form has edits (#6453).
+  const [savedSnapshot, setSavedSnapshot] = useState(() => digestSnapshot('', 'summary', true, 'text'));
+  const dirty = useMemo(
+    () => digestSnapshot(appriseUrl, reportType, suppressEmpty, format) !== savedSnapshot,
+    [appriseUrl, reportType, suppressEmpty, format, savedSnapshot],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -35,6 +50,12 @@ export function useSecurityDigest(sourceId: string | null | undefined) {
         setReportType((settings.securityDigestReportType as 'summary' | 'detailed') || 'summary');
         setSuppressEmpty(settings.securityDigestSuppressEmpty !== 'false');
         setFormat((settings.securityDigestFormat as 'text' | 'markdown') || 'text');
+        setSavedSnapshot(digestSnapshot(
+          settings.securityDigestAppriseUrl || '',
+          settings.securityDigestReportType || 'summary',
+          settings.securityDigestSuppressEmpty !== 'false',
+          settings.securityDigestFormat || 'text',
+        ));
       } catch {
         // Settings may not exist yet, use defaults
       }
@@ -60,6 +81,7 @@ export function useSecurityDigest(sourceId: string | null | undefined) {
         securityDigestEnabled: String(enabled),
         securityDigestTime: time,
       });
+      setSavedSnapshot(digestSnapshot(appriseUrl, reportType, suppressEmpty, format));
       setMessage({ type: 'success', text: t('common.saved', 'Settings saved') });
     } catch {
       setMessage({ type: 'error', text: t('common.save_failed', 'Failed to save settings') });
@@ -88,8 +110,31 @@ export function useSecurityDigest(sourceId: string | null | undefined) {
     }
   }, [sourceId, t]);
 
+  const loadPreview = useCallback(async () => {
+    setPreviewing(true);
+    setMessage(null);
+    try {
+      // ApiService does not unwrap the ok() envelope: the preview is in `.data`.
+      const result = await api.post<{ success: boolean; data: DigestPreviewData }>(
+        '/api/security/digest/preview',
+        sourceId ? { sourceId } : {},
+      );
+      setPreview(result.data);
+    } catch (error) {
+      setPreview(null);
+      const detail = error instanceof Error && error.message ? `: ${error.message}` : '';
+      setMessage({ type: 'error', text: `${t('security.digest_preview_failed', 'Failed to build the digest preview')}${detail}` });
+    } finally {
+      setPreviewing(false);
+    }
+  }, [sourceId, t]);
+
+  // A preview belongs to one source.
+  useEffect(() => { setPreview(null); }, [sourceId]);
+
   return {
     enabled, setEnabled, appriseUrl, setAppriseUrl, time, setTime, reportType, setReportType, suppressEmpty, setSuppressEmpty,
     format, setFormat, saving, sending, message, save, sendNow,
+    previewing, preview, setPreview, dirty, loadPreview,
   };
 }

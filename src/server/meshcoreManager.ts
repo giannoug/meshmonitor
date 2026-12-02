@@ -40,7 +40,8 @@ import { scheduleCron, validateCron, type CronJob } from './utils/cronScheduler.
 import { CronOrIntervalScheduler, type ScheduleMode } from './services/cronOrIntervalScheduler.js';
 import { replaceMeshCoreAnnounceTokens } from './utils/meshcoreAnnounceTokens.js';
 import { runScript, type RunScriptResult } from './utils/scriptRunner.js';
-import { MeshCoreNativeBackend, MESHCORE_LOGIN_REJECTED, decodeOutPathLen, type BridgeShapedEvent } from './meshcoreNativeBackend.js';
+import { scrubScriptSecrets } from './utils/scriptSecretsSnapshot.js';
+import { MeshCoreNativeBackend, MESHCORE_LOGIN_REJECTED, MIN_RAW_PACKET_FW_VER, decodeOutPathLen, type BridgeShapedEvent } from './meshcoreNativeBackend.js';
 import {
   MESHCORE_CONTACT_NOT_ON_DEVICE,
   MESHCORE_DEVICE_TABLE_FULL,
@@ -50,13 +51,13 @@ import { resolveMessageScope, scopeTransportKey } from './meshcoreScopeResolve.j
 import { buildRawGroupTextFrame, RawFrameTooLargeError } from './utils/meshcoreRawGroupText.js';
 import { MeshCoreSenderNameError, isMeshCoreSenderNameError } from './errors/meshcoreSenderNameError.js';
 import { readSenderNamePolicy, checkSenderName } from './utils/meshcoreSenderNamePolicy.js';
+import { decideSenderName, automatedSenderNameMaxBytes } from './utils/meshcoreSenderNameRequest.js';
 import type { DbMeshCoreMessage } from '../db/repositories/meshcore.js';
 import { isReactionText, isReactionEmoji, mc1ChannelBody } from '../utils/meshcoreReactions.js';
 import { readRequiredRepeaters, requiredRepeatersHeard } from '../utils/meshcoreHeardBy.js';
 import {
   foldReactionEmoji,
   meshcoreWireSecond,
-  meshcoreWireChannelText,
   mc1HashForChannelWire,
   mc1HashForDm,
   mc1HashForOwnChannelText,
@@ -148,9 +149,16 @@ import {
 import type { MeshCoreObserverConfig, MeshCoreSourceConfig, NormalizedObserverConfig } from './meshcoreConfig.js';
 import meshcorePacketLogService from './services/meshcorePacketLogService.js';
 import { notificationService } from './services/notificationService.js';
-import { newNodeAlertGate } from './services/newNodeAlertGate.js';
+import { NewNodeAlertTracker } from './services/newNodeAlertTracker.js';
+import { alertMeshCoreNewNode, maybeAlertGatedMeshCoreNewNode } from './services/meshcoreNewNodeAlert.js';
 import { serverEventNotificationService } from './services/serverEventNotificationService.js';
 import { meshcoreOwnIdentityTracker } from './services/meshcoreOwnIdentityTracker.js';
+import {
+  isLocalMeshCoreSenderName,
+  isRecentSenderNameOverride,
+  noteSenderNameOverride,
+} from './services/meshcoreLocalSenderNames.js';
+export { __resetSenderNameOverridesForTests } from './services/meshcoreLocalSenderNames.js';
 import { meshcoreMessageFilter, type MeshCoreClassifyResult } from './services/meshcoreMessageFilter.js';
 import { DistanceDeleteScheduler } from './services/distanceDeleteScheduler.js';
 import { MeshCoreAutoFavoriteScheduler, runAutoFavoriteSweep as runAutoFavoriteSweepService } from './services/meshcoreAutoFavorite.js';
@@ -164,17 +172,20 @@ import { MESHCORE_PAYLOAD_ADVERT, computeMeshCoreHopsAway } from '../utils/cover
 import {
   ingestAdvertFrame,
   decryptGroupTextFrame,
-  keyedFilingFor,
   frameChannelMessageId,
   frameRoomPostId,
-  noteVirtualChannelDecrypt,
   anySecretMatchesChannelHash,
   type DecryptedGroupText,
+  type IngestedAdvert,
 } from './services/meshcoreFrameIngest.js';
+import { storeDecryptedChannelText } from './services/meshcoreChannelTextStore.js';
 import { maybeRecordMeshCoreCoverageReception } from './utils/coverageMeshCore.js';
 import { maybeRecordMeshCoreLink } from './services/crossSourceLinkRecorder.js';
+import { maybeRecordMeshCoreDirectRf } from './services/directRfContactRecorder.js';
+import { walkaboutService } from './services/walkaboutService.js';
 import { buildMeshCoreFlight, emitPacketFlight } from './services/packetFlights.js';
 import { parsePathHops, pathHashBytesOf, resolveRouteNames, buildTracePathHops, rewidthPathHops, hopByteForKey } from '../utils/meshcorePath.js';
+import { parseRepeaterNameResponse } from '../utils/meshcoreRepeaterName.js';
 import { MESHCORE_PUBLIC_CHANNEL_SECRET, channelEchoKey, tryDecodeGroupTextPayload } from './utils/meshcoreGroupEcho.js';
 import { getMeshCoreSourcePkiKeyStore } from './services/meshcoreSourcePkiKeyStore.js';
 import { deriveMeshCoreDmSecret, tryDecodeDmTextPayload } from './utils/meshcoreDmCrypto.js';
@@ -207,6 +218,12 @@ import {
   REPEATER_CLOCK_RESOLUTION_SECS,
 } from './utils/meshcoreRepeaterStats.js';
 import { parseMeshcoreNeighborsResponse } from './utils/parseMeshcoreNeighbors.js';
+import {
+  ManualMeshTxQueue,
+  type ManualMeshTxRequest,
+  type ManualMeshTxResult,
+  type ManualMeshTxStatus,
+} from './services/meshcoreManualTxQueue.js';
 import { parseObserverFrame, meshCorePacketHashOrUndefined } from './services/meshcoreObserverPacket.js';
 import { getPayloadTypeName, getRouteTypeName } from '@michaelhart/meshcore-decoder';
 import {
@@ -352,14 +369,6 @@ export enum MeshCoreDeviceType {
   ROOM_SERVER = 3,
 }
 
-// Human-readable labels for the device types worth surfacing in a
-// "new node discovered" notification (UNKNOWN is intentionally omitted so the
-// notification simply shows no type rather than "Unknown").
-const MESHCORE_DEVICE_TYPE_LABELS: Record<number, string> = {
-  [MeshCoreDeviceType.COMPANION]: 'Companion',
-  [MeshCoreDeviceType.REPEATER]: 'Repeater',
-  [MeshCoreDeviceType.ROOM_SERVER]: 'Room Server',
-};
 
 /**
  * Node-type filter bitmasks for active discovery (CTL_TYPE_NODE_DISCOVER_REQ).
@@ -560,6 +569,8 @@ export interface MeshCoreAutomationScopeConfig {
 }
 
 export interface MeshCoreAutoResponderTrigger extends MeshCoreAutomationScopeConfig {
+  /** Channel replies only: send under this sender name when the source allows it (#6341 P4). */
+  senderName?: string;
   /** Split a long reply into up to 3 marked parts instead of truncating (#6316). */
   multiline?: boolean;
   id: string;
@@ -612,6 +623,8 @@ export interface MeshCoreAutoResponderTrigger extends MeshCoreAutomationScopeCon
  * template applies on the next tick.
  */
 export interface MeshCoreTimerTrigger extends MeshCoreAutomationScopeConfig {
+  /** Channel sends only: send under this sender name when the source allows it (#6341 P4). */
+  senderName?: string;
   /** Split a long message into up to 3 marked parts (#6316). Needs interval >= 5 min. */
   multiline?: boolean;
   id: string;
@@ -896,6 +909,9 @@ export const MC_PF_RSSI_FLOOR = -200;
 /** Sentinel SNR (dB) below which a configured `snrMin` threshold is a no-op. */
 export const MC_PF_SNR_FLOOR = -100;
 
+/** Failed TX-slot claims tolerated per auto-pathfinding target before it waits for the next run (#6500). */
+const AUTO_PATHFINDING_MAX_CLAIM_MISSES = 3;
+
 /**
  * Pure filter for Auto-Pathfinding target selection (#4024). AND pre-filters
  * (last-heard, hop range, signal) narrow the pool first; OR-union identity
@@ -980,67 +996,8 @@ export interface MeshCoreSendResult {
   message?: MeshCoreMessage;
 }
 
-/**
- * Sender names MeshMonitor recently sent under as an override (#6282), shared
- * by every source in the process. A sibling source (a second companion or a
- * logging repeater on the same channel) hears our raw send as a message from
- * "Name", and only this registry tells it the name is ours. Erring towards
- * "ours" is the safe direction (same rule as #5551): it only stops automations
- * from replying. Entries expire after {@link SENDER_NAME_OVERRIDE_TTL_MS}.
- */
-const SENDER_NAME_OVERRIDE_TTL_MS = 30 * 60 * 1000;
-const recentSenderNameOverrides = new Map<string, number>();
-
-function noteSenderNameOverride(name: string, now: number = Date.now()): void {
-  recentSenderNameOverrides.set(name.trim().toLowerCase(), now + SENDER_NAME_OVERRIDE_TTL_MS);
-}
-
-function isRecentSenderNameOverride(name: string | null | undefined, now: number = Date.now()): boolean {
-  if (!name) return false;
-  const key = name.trim().toLowerCase();
-  const until = recentSenderNameOverrides.get(key);
-  if (until === undefined) return false;
-  if (until <= now) {
-    recentSenderNameOverrides.delete(key);
-    return false;
-  }
-  return true;
-}
-
-/** Test seam: forget every recorded override name. */
-export function __resetSenderNameOverridesForTests(): void {
-  recentSenderNameOverrides.clear();
-}
-
 /** MeshCore PAYLOAD_TYPE_GRP_TXT — a channel text message. */
 const MESHCORE_PAYLOAD_GRP_TXT = 0x05;
-
-/**
- * True when `name` is the advertised name of a local node on ANY connected
- * MeshCore source (#5551). A channel message carries only the sender's name,
- * so this is how a repeater recognises our own companion's sends. A stranger
- * using the same name is also matched; that only stops automations reacting
- * to them, which is the safe direction. Imported lazily: the registry imports
- * this module.
- */
-async function isLocalMeshCoreSenderName(name: string | null | undefined): Promise<boolean> {
-  if (!name) return false;
-  if (isRecentSenderNameOverride(name)) return true;
-  try {
-    const [{ sourceManagerRegistry }, { isMeshCoreManager }] = await Promise.all([
-      import('./sourceManagerRegistry.js'),
-      import('./sourceManagerTypes.js'),
-    ]);
-    const want = name.trim().toLowerCase();
-    for (const m of sourceManagerRegistry.getAllManagers().filter(isMeshCoreManager)) {
-      const local = m.getLocalNode();
-      if (local?.name && local.name.trim().toLowerCase() === want) return true;
-    }
-  } catch {
-    // Registry unavailable (tests, shutdown): treat as not ours.
-  }
-  return false;
-}
 
 /** One own channel send awaiting its heard-by echo (#3700). */
 export interface PendingChannelSend {
@@ -1173,6 +1130,13 @@ export interface MeshCoreMessage extends MeshCoreReactionFields {
    * overheard by the repeater cannot re-trigger the rule that sent it.
    */
   selfOrigin?: boolean;
+  /**
+   * Event-only (#6579): a room post pulled again after "Clear stored posts &
+   * re-sync" (its post time is not after the clear). It is stored and shown,
+   * but no notification, mention alert or automation may act on it: these
+   * are old posts, not new ones.
+   */
+  resynced?: boolean;
   /** Wire sender_timestamp (epoch SECONDS) as stamped by the sender, raw.
    *  (#5512) Persisted for our own sends; a user resend reuses it so repeaters
    *  dedupe the copy. (#5759) Received DM / channel rows and our own DMs carry
@@ -1438,6 +1402,12 @@ export type AddContactToDeviceResult =
   | { status: 'failed'; error: string };
 
 /**
+ * Result of `MeshCoreManager.importContactFromToken` (#6370): the add-to-device
+ * outcomes, plus `self` when the token names this source's own node.
+ */
+export type ImportContactTokenResult = AddContactToDeviceResult | { status: 'self' };
+
+/**
  * Bulk "Push to radio" batches (#5502). Each batch reads the radio's contact
  * table twice (before + after) and writes one CMD_ADD_UPDATE_CONTACT per
  * contact, so the bridge timeout scales with the batch.
@@ -1577,6 +1547,19 @@ export type RemoveNonFavoritesResult =
   | { status: 'unavailable' }
   | { status: 'failed'; error: string };
 
+/** Minimum time between two "Clear stored posts & re-sync" on one room (#6579). */
+export const ROOM_CLEAR_COOLDOWN_MS = 30 * 60_000;
+
+/** Result of `MeshCoreManager.clearRoomPostsAndResync` (#6579). */
+export type ClearRoomPostsResult =
+  | { status: 'done'; deleted: number; resyncQueued: boolean; clearedAt: number }
+  | { status: 'cooldown'; retryAfterMs: number }
+  | { status: 'unavailable' }
+  | { status: 'not_room' }
+  | { status: 'not_on_device' }
+  | { status: 'busy' }
+  | { status: 'failed'; error: string; contactMissing?: boolean };
+
 /** Result of `MeshCoreManager.removeContactsBulk` (P7a, #6254). */
 export type RemoveContactsBulkResult =
   | {
@@ -1630,7 +1613,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   // Public keys we've already fired a "new node discovered" notification for
   // this session. Guards against re-notifying when a brand-new contact
   // re-advertises before the in-memory contact store reflects it.
-  private notifiedNewNodes: Set<string> = new Set();
+  private readonly newNodeAlerts = new NewNodeAlertTracker();
   // Public keys with an Auto Welcome (#6224) in flight — a lock so two discovery
   // events for the same node can't both schedule a greeting. Held across the
   // pre-send delay; released when the deferred send fires or is skipped.
@@ -1647,7 +1630,6 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   // pubkey-only 0x80 push, so the name only shows up on the follow-up
   // get_contacts re-read (or a later advert). Without this set that deferred
   // notification was dropped for good, because by then the contact is known.
-  private pendingNewNodeNotifications: Set<string> = new Set();
   // True while connect() is loading the contact list (DB seed + device
   // get_contacts). Adverts that race ahead of that sync are for contacts we
   // can't yet tell apart from already-known ones, so they must not count as
@@ -1661,7 +1643,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   private nodeTriggersReady: boolean = false;
   // Public keys heard live for the first time but still nameless; their
   // trigger.nodeDiscovered waits for the name (same reason as
-  // pendingNewNodeNotifications, #5340). Value = the first advert's hash and
+  // newNodeAlerts.pending, #5340). Value = the first advert's hash and
   // hop count (#5595), kept together so both describe the same frame.
   private pendingDiscoveryTriggers: Map<string, MeshCoreAdvertOrigin> = new Map();
   // Advert hash per sender public key, from the raw LogRxData frame that
@@ -1669,7 +1651,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   // ADVERT_HASH_TTL_MS.
   // `hadPosition` (#5578): whether that advert frame carried coordinates.
   // `hops` (#5595): relays that frame crossed, from its path_len byte.
-  private recentAdvertHashes: Map<string, { hash: string; at: number; hadPosition: boolean; hops: number | undefined; senderSec: number }> = new Map();
+  private recentAdvertHashes: Map<string, { hash: string; at: number; hadPosition: boolean; hops: number | undefined; senderSec: number; name: string | undefined }> = new Map();
   private static readonly ADVERT_HASH_TTL_MS = 30_000;
   private static readonly ADVERT_HASH_MAX_ENTRIES = 512;
 
@@ -1745,7 +1727,37 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
   // Heartbeat / auto-reconnect state (Companion native backend, and the
   // Repeater serial stall probe, #5563).
-  private connectionState: MeshCoreConnectionState = 'disconnected';
+  private _connectionState: MeshCoreConnectionState = 'disconnected';
+  /**
+   * Last `connected` value sent on the `connection:status` data event, so the
+   * automation system events `source-connected` / `source-disconnected` fire
+   * once per transition (#6437), not once per reconnect attempt.
+   */
+  private lastEmittedConnected = false;
+
+  /**
+   * Single choke point for every connection-state change. Edge-triggered:
+   * entering `connected` raises one connected event, leaving it raises one
+   * disconnected event. A reconnect loop (reconnecting -> connecting ->
+   * reconnecting ...) never re-raises, because it stays out of `connected`.
+   */
+  private get connectionState(): MeshCoreConnectionState {
+    return this._connectionState;
+  }
+  private set connectionState(next: MeshCoreConnectionState) {
+    const prev = this._connectionState;
+    this._connectionState = next;
+    const nowConnected = next === 'connected';
+    if (nowConnected === this.lastEmittedConnected) return;
+    this.lastEmittedConnected = nowConnected;
+    dataEventEmitter.emitConnectionStatus(
+      {
+        connected: nowConnected,
+        reason: nowConnected ? 'MeshCore connection established' : `MeshCore connection lost (${prev} -> ${next})`,
+      },
+      this.sourceId,
+    );
+  }
   private heartbeatScheduler: HeartbeatScheduler | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private heartbeatConsecutiveFailures: number = 0;
@@ -1828,6 +1840,14 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
   /** Cached per-source `meshcoreReceiveOnly`. Sync-readable; refreshed on connect and on settings write. */
   private receiveOnly = false;
+
+  /**
+   * Hop-hash width (1-3 bytes) the node stamps on its own floods, or null while
+   * unknown (#6441). Cleared at the start of each connect; set by
+   * {@link applyDefaultPathHashSize}. The Virtual Node reads it to label the
+   * channel messages MeshMonitor sends.
+   */
+  private sendPathHashSize: 1 | 2 | 3 | null = null;
 
   // Shared state
   private localNode: MeshCoreNode | null = null;
@@ -1958,6 +1978,15 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    * bubble that ends `delivered` on any ACK or `failed` only after all attempts
    * are exhausted.
    */
+  /**
+   * DM path-attempt log (#6634): ack CRC → the attempt row it settles. Set when
+   * an attempt is armed, settled by `send_confirmed` (delivered) or the ack
+   * timeout (timeout). `insert` is the pending row's write, awaited before the
+   * row is settled so a fast ack cannot race it.
+   */
+  private dmPathAttemptsByCrc = new Map<number, { messageId: string; attempt: number; armedAt: number; insert: Promise<void> }>();
+  private dmPathAttemptsLastPrune = 0;
+
   private pendingDmRetries: Map<
     number,
     {
@@ -2206,6 +2235,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
     this.config = config;
     this.pendingConfig = config; // keep staging field in sync with direct connect() calls
+    this.sendPathHashSize = null;
 
     // Ignore / Block lists (#5408) must be cached before the first message
     // arrives: ingest classifies synchronously.
@@ -2360,6 +2390,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
         dataEventEmitter.emitMeshCoreLocalNodeUpdated(this.localNode, this.sourceId);
       }
       logger.info(`[MeshCore] Connected to ${this.localNode?.name || 'unknown device'}`);
+      // Auto Resend (#6240): pick up own sends from the last hour that still
+      // miss the Required Repeater(s) rule. Fire-and-forget.
+      void this.armAutoResendForRecentSends().catch((err) =>
+        logger.debug(`[MeshCore:${this.sourceId}] Auto Resend sweep failed: ${(err as Error).message}`));
 
       // #6195: capture this Companion's own device private key (encrypted at
       // rest) so the server can decrypt our echoed DMs for #6194 heard-by
@@ -2389,8 +2423,9 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
       // Push the configured default path hash size to the companion's persistent
       // NodePrefs (#4945). Best-effort and Companion-only; a reconnect re-asserts
-      // it so the device always matches the MeshMonitor setting.
-      void this.applyDefaultPathHashSize();
+      // it so the device always matches the MeshMonitor setting. Awaited so the
+      // send width is known before the Virtual Node relays its first message (#6441).
+      await this.applyDefaultPathHashSize();
 
       // Start the Virtual Node server (opt-in) now that the local node identity
       // is known — the server synthesizes SelfInfo from it. Non-fatal on error.
@@ -2710,6 +2745,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     }
     this.pendingChannelRetries.clear();
 
+    // Auto Resend timers (#6240). The next connect re-arms them from the
+    // stored messages; the persisted count and cooldown still apply.
+    this.clearAutoResendTimers();
+
     // Auto Ping sessions (#5953): drop them and their timers. Nothing resumes
     // on the next connect, so a reconnect can never fire a burst of pings.
     this.autoPing.clearAll();
@@ -2724,7 +2763,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     this.selfPkiPrivateKeyHex = null;
     this.contacts.clear();
     this.deviceContactsKnown = false;
-    this.pendingNewNodeNotifications.clear();
+    this.newNodeAlerts.pending.clear();
     this.nodeTriggersReady = false;
     this.pendingDiscoveryTriggers.clear();
     this.recentAdvertHashes.clear();
@@ -3097,13 +3136,21 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
         // and no mention notifications a second time. The channel path (#5040
         // Phase 4) already does this. `handleBridgeEvent` stays synchronous, so
         // the gate rides a `.then` rather than an await.
-        void this.addMessage(message).then(stored => {
-          if (stored) {
-            this.emit('message', message);
-            dataEventEmitter.emitMeshCoreMessage(message, this.sourceId);
-          } else {
+        void this.addMessage(message).then(async stored => {
+          if (!stored) {
             logger.debug(`[MeshCore:${this.sourceId}] Duplicate room post from ${authorPrefixHex} in room ${roomPubkeyPrefix} — dropped`);
+            return;
           }
+          // #6579: after "Clear stored posts & re-sync" the room pushes back
+          // every post it still holds. Show them, but quietly: a post stamped
+          // at or before the clear is old, so it raises no notification,
+          // mention alert or automation.
+          if (await this.isRoomResyncReplay(roomFullKey, roomPostSec)) {
+            dataEventEmitter.emitMeshCoreMessage({ ...message, resynced: true }, this.sourceId);
+            return;
+          }
+          this.emit('message', message);
+          dataEventEmitter.emitMeshCoreMessage(message, this.sourceId);
         });
       } else if (verdict.action === 'ignore') {
         void this.addMessage(message).then(stored => {
@@ -3198,35 +3245,27 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           this.noteNodeTriggerChange(existing, updated, advertOrigin);
         }
         // A key first seen without a name is parked in
-        // pendingNewNodeNotifications; a later named advert resolves it (#5340).
+        // newNodeAlerts.pending; a later named advert resolves it (#5340).
         if (!this.newNodeNotifySuppressed
-          && (!wasKnown || this.pendingNewNodeNotifications.has(publicKey))) {
+          && (!wasKnown || this.newNodeAlerts.pending.has(publicKey))) {
           void this.notifyNewNodeDiscovered(updated);
         }
-        // A node whose advert didn't carry its name/type — the full record
-        // (name, type, position) lives on the device's contact list. Pull it via
-        // a debounced refreshContacts() so those fields populate immediately
-        // instead of only after a manual disconnect/reconnect (#3646). Coalesced
-        // with path-refreshes over the same window.
-        //
-        // This fires for KNOWN contacts too, not just brand-new ones (#3820):
-        // discovery (NODE_DISCOVER_RESP) pre-creates a *nameless* device contact,
-        // so the repeater's later zero-hop advert arrives as a pubkey-only 0x80
-        // push (the firmware's existing-contact path) carrying no adv_name — even
-        // though the firmware has already stored the real name on the device. The
-        // old `!wasKnown` gate skipped the re-read for that already-known contact,
-        // leaving it "Unknown" until an unrelated refresh (e.g. opening the admin
-        // panel) happened to run. A get_contacts re-read pulls the stored name.
-        //
-        // Safe + zero-airtime: firmware drops nameless adverts (BaseChatMesh), so
-        // every contact_advertised event means the device just stored a real name;
-        // refreshContacts() is a local debounced get_contacts read, and once the
-        // name is pulled `updated.advName` is non-empty so this stops re-firing.
-        // NOTE: this relies on discovery storing lastAdvert≈0 so the repeater's
-        // next advert isn't replay-dropped firmware-side — if the native backend
-        // ever starts passing a non-zero lastAdvert for discovered contacts, the
-        // firmware replay guard would suppress that advert and reintroduce #3820.
-        if (!updated.advName || updated.advType === undefined) {
+        // Re-read the device's contact list (a local, zero-airtime, debounced
+        // get_contacts) when the push can't tell us the contact's current name:
+        //  - no name or type yet: a brand-new node (#3646), or a known but
+        //    nameless stub that discovery pre-created (#3820);
+        //  - a 0x80 push for a stored contact carries only the public key, so a
+        //    renamed node keeps its old name (#6512). The raw advert frame
+        //    stashed just before the push holds the name; re-read when that
+        //    name differs from ours, or when no frame was seen. We never take
+        //    the name from the raw copy: the firmware checks the signature, we
+        //    don't, and the serial link has no checksum.
+        // Firmware drops nameless adverts (BaseChatMesh), so the device has the
+        // real name by now. NOTE (#3820): this relies on discovery storing
+        // lastAdvert≈0 so the repeater's next advert isn't replay-dropped.
+        const pushHasNoName = event_type === 'contact_advertised' && !sanitizeMeshCoreName(data.adv_name);
+        const nameMayHaveChanged = pushHasNoName && (!recentAdvert || recentAdvert.name !== updated.advName);
+        if (!updated.advName || updated.advType === undefined || nameMayHaveChanged) {
           this.schedulePathRefresh(publicKey);
         }
         logger.debug(`[MeshCore] ${event_type} for ${publicKey} (${data.adv_name ?? ''})`);
@@ -3286,6 +3325,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       // An Auto Ping (#5953) ping? Its RTT is the trip time. Our pings arm no
       // retry, so the bookkeeping below only marks the bubble delivered.
       this.autoPing.handleSendConfirmed(data.ack_code, data.round_trip_ms);
+      if (typeof data.ack_code === 'number') this.settleDmPathAttempt(data.ack_code, 'delivered');
       // Ack arrived in time — cancel the auto-retry timer (#3977) so a
       // stale-path resend doesn't fire after the fact.
       const retryPending = this.pendingDmRetries.get(data.ack_code);
@@ -3509,7 +3549,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       void maybeRecordMeshCoreLink({
         sourceId: this.sourceId,
         receiverKind: 'local',
-        receiverPubKey: this.localNode?.publicKey ?? null,
+        receiverPubKey: this.localNode?.publicKey?.toLowerCase() ?? null,
         event: data ?? {},
       });
       // Coverage Report (#5277 P3): local companions record ADVERT
@@ -3521,6 +3561,14 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       // anything on the mesh.
       if (data?.payload_type === MESHCORE_PAYLOAD_ADVERT) {
         this.recordRecentAdvertHash(data?.raw_hex);
+        // Direct RF Contacts (#6210): a signed zero-hop advert this companion
+        // heard. Adverts are the only frames that name their sender in full.
+        // Receive-only; coalesced in memory; never throws into this path.
+        void maybeRecordMeshCoreDirectRf({
+          sourceId: this.sourceId,
+          localPubKey: this.localNode?.publicKey ?? null,
+          event: data,
+        });
         void maybeRecordMeshCoreCoverageReception({
           sourceId: this.sourceId,
           receiverKind: 'local',
@@ -3543,12 +3591,20 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    * Best-effort: capture failures must never break the message stream.
    */
   private async handleOtaPacket(data: any): Promise<void> {
+    // Walkabout (#5891 P1): tag this hearing with the phone's latest fix. First,
+    // before the packet-log gate. Receive-only; synchronous, writes fire-and-forget.
+    // A repeater's own key is not `localNode.publicKey` (a placeholder).
+    walkaboutService.maybeCaptureMeshCore({
+      sourceId: this.sourceId,
+      localPubKey: this.getLocalTelemetryNodeId(),
+      event: data ?? {},
+    });
     // Live packet traffic on the map (#4835), BEFORE the packet-log gate: it
     // works with the monitor off and stores nothing. A no-op while no map
     // watches this source.
     emitPacketFlight(this.sourceId, () => buildMeshCoreFlight({
       sourceId: this.sourceId,
-      receiverPubKey: this.localNode?.publicKey ?? null,
+      receiverPubKey: this.localNode?.publicKey?.toLowerCase() ?? null,
       event: data ?? {},
     }));
     try {
@@ -4239,67 +4295,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     contact: MeshCoreContact,
     opts: { suppressedCount?: number; onClaimed?: () => void } = {},
   ): Promise<void> {
-    try {
-      const publicKey = contact.publicKey;
-      if (!publicKey || this.notifiedNewNodes.has(publicKey)) return;
-      // `||` not `??`: firmware reports a nameless contact as "" (#3756).
-      const displayName = contact.advName || contact.name || null;
-      if (!displayName) {
-        // Defer until a name arrives. The auto-add 0x80 push carries only the
-        // pubkey; the follow-up get_contacts re-read (refreshContacts) or a
-        // later named advert resolves this via the pending set (#5340).
-        this.rememberPendingNewNode(publicKey);
-        return;
-      }
-      this.pendingNewNodeNotifications.delete(publicKey);
-      this.rememberNotifiedNewNode(publicKey);
-      opts.onClaimed?.();
-
-      const deviceTypeLabel = contact.advType != null
-        ? MESHCORE_DEVICE_TYPE_LABELS[contact.advType] ?? undefined
-        : undefined;
-
-      let sourceName: string = this.sourceId;
-      try {
-        const src = await databaseService.sources.getSource(this.sourceId);
-        if (src?.name) sourceName = src.name;
-      } catch { /* fall back to id */ }
-
-      await notificationService.notifyNewMeshCoreNode(
-        publicKey,
-        displayName,
-        deviceTypeLabel,
-        this.sourceId,
-        sourceName,
-        // Omitted when absent so a Companion alert keeps its 5-argument call.
-        ...(opts.suppressedCount ? [opts.suppressedCount] as const : []),
-      );
-    } catch (err) {
-      logger.warn(
-        `[MeshCore:${this.sourceId}] alertNewNode(${contact.publicKey.substring(0, 16)}…) failed: ${(err as Error).message}`,
-      );
-    }
-  }
-
-  /** Cap on the per-process new-node dedup and nameless-pending sets (#6306). */
-  private static readonly NEW_NODE_SET_MAX = 4096;
-
-  /** Add to `notifiedNewNodes`, dropping the oldest beyond the cap (a forged-key stream must not grow it). */
-  private rememberNotifiedNewNode(publicKey: string): void {
-    this.notifiedNewNodes.add(publicKey);
-    if (this.notifiedNewNodes.size > MeshCoreManager.NEW_NODE_SET_MAX) {
-      const oldest = this.notifiedNewNodes.values().next().value;
-      if (oldest !== undefined) this.notifiedNewNodes.delete(oldest);
-    }
-  }
-
-  /** Add to `pendingNewNodeNotifications` under the same cap. */
-  private rememberPendingNewNode(publicKey: string): void {
-    this.pendingNewNodeNotifications.add(publicKey);
-    if (this.pendingNewNodeNotifications.size > MeshCoreManager.NEW_NODE_SET_MAX) {
-      const oldest = this.pendingNewNodeNotifications.values().next().value;
-      if (oldest !== undefined) this.pendingNewNodeNotifications.delete(oldest);
-    }
+    await alertMeshCoreNewNode(this.newNodeAlerts, this.sourceId, contact, opts);
   }
 
   /**
@@ -4328,6 +4324,9 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       hash, at: now, hadPosition: advertHasPosition(advert.latitude, advert.longitude), hops,
       // #6273: the sender's own time, for the passive clock sample.
       senderSec: Number(advert.timestamp),
+      // #6512: only compared against the stored name to decide on a device
+      // re-read. Never written to the contact: this copy is unverified.
+      name: sanitizeMeshCoreName(advert.name) || undefined,
     });
     while (this.recentAdvertHashes.size > MeshCoreManager.ADVERT_HASH_MAX_ENTRIES) {
       const oldest = this.recentAdvertHashes.keys().next().value;
@@ -4357,13 +4356,13 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    * its hash (#5534), whether it carried a position (#5578) and how many
    * relays it crossed (#5595).
    */
-  private takeRecentAdvert(publicKey: string): { hash: string; hadPosition: boolean; hops: number | undefined; senderSec: number; at: number } | undefined {
+  private takeRecentAdvert(publicKey: string): { hash: string; hadPosition: boolean; hops: number | undefined; senderSec: number; at: number; name: string | undefined } | undefined {
     const key = publicKey.toLowerCase();
     const entry = this.recentAdvertHashes.get(key);
     if (!entry) return undefined;
     this.recentAdvertHashes.delete(key);
     if (Date.now() - entry.at > MeshCoreManager.ADVERT_HASH_TTL_MS) return undefined;
-    return { hash: entry.hash, hadPosition: entry.hadPosition, hops: entry.hops, senderSec: entry.senderSec, at: entry.at };
+    return { hash: entry.hash, hadPosition: entry.hadPosition, hops: entry.hops, senderSec: entry.senderSec, at: entry.at, name: entry.name };
   }
 
   /**
@@ -4437,10 +4436,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     // The connect-time contact sync holds new-node alerts (and so Auto
     // Welcome); keys stay parked until a later refresh resolves them.
     if (this.newNodeNotifySuppressed) return;
-    for (const publicKey of Array.from(this.pendingNewNodeNotifications)) {
+    for (const publicKey of this.newNodeAlerts.pending.keys()) {
       const contact = this.contacts.get(publicKey);
       if (!contact) {
-        this.pendingNewNodeNotifications.delete(publicKey);
+        this.newNodeAlerts.pending.delete(publicKey);
         continue;
       }
       if (contact.advName || contact.name) {
@@ -5256,7 +5255,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    * an open Nodes list refreshes live (it drives no automation).
    *
    * A "new node" NOTIFICATION is on since #6306, behind the shared
-   * {@link newNodeAlertGate} (48 h learning window, 10 alerts per hour), and only
+   * {@link NewNodeAlertTracker} (48 h learning window, 10 alerts per hour), and only
    * for a node whose signature verified and whose row this advert created. See
    * {@link maybeAlertRepeaterNewNode}. Auto Welcome never runs here.
    *
@@ -5288,7 +5287,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       void this.sampleAdvertClock(advert.publicKey, Number(advert.timestamp), now);
     }
     await this.emitStoredContact(advert.publicKey);
-    await this.maybeAlertRepeaterNewNode(advert.publicKey, ingested.inserted, ingested.signatureVerified);
+    await this.maybeAlertRepeaterNewNode(ingested);
   }
 
   /**
@@ -5302,34 +5301,9 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    *
    * Sends nothing over the air: no Auto Welcome, no DM, no CLI write.
    */
-  private async maybeAlertRepeaterNewNode(
-    publicKey: string,
-    inserted: boolean,
-    signatureVerified: boolean,
-  ): Promise<void> {
-    try {
-      if (this.deviceType !== MeshCoreDeviceType.REPEATER || !signatureVerified) return;
-      if (!inserted && !this.pendingNewNodeNotifications.has(publicKey)) return;
-      if (this.notifiedNewNodes.has(publicKey)) return;
-      const row = await databaseService.meshcore.getNodeByPublicKeyAndSource(publicKey, this.sourceId);
-      if (!row) return;
-      const contact = contactFromNodeRow(row);
-      if (!(contact.advName || contact.name)) {
-        // Nameless first advert: wait for a named one, unless the gate is still
-        // learning (then this node is part of what the window hides).
-        if (!(await newNodeAlertGate.isLearning(this.sourceId))) this.rememberPendingNewNode(publicKey);
-        return;
-      }
-      const verdict = await newNodeAlertGate.admit(this.sourceId);
-      if (!verdict.allow) {
-        // Known from now on either way; a dropped node never alerts later.
-        this.pendingNewNodeNotifications.delete(publicKey);
-        return;
-      }
-      await this.alertNewNode(contact, { suppressedCount: verdict.suppressedSinceLast });
-    } catch (err) {
-      logger.warn(`[MeshCore:${this.sourceId}] Repeater new-node alert failed: ${(err as Error).message}`);
-    }
+  private async maybeAlertRepeaterNewNode(ingested: IngestedAdvert): Promise<void> {
+    if (this.deviceType !== MeshCoreDeviceType.REPEATER) return;
+    await maybeAlertGatedMeshCoreNewNode(this.newNodeAlerts, this.sourceId, ingested);
   }
 
   /**
@@ -5503,109 +5477,23 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     },
   ): Promise<void> {
     const { rawHex, snr, rssi, hopCount, hops, idPrefix } = frame;
-    const { channelIdx, keyFingerprint: fingerprint, keySourceId, keyChannelIdx } = keyedFilingFor(plain.key);
-    const id = frameChannelMessageId(idPrefix, this.sourceId, fingerprint, plain.timestampSec, plain.text);
-    const now = Date.now();
-    // Raw wire second (#5759): the MC1 reaction hash input.
-    const sec = meshcoreWireSecond(plain.timestampSec);
-    const message: MeshCoreMessage = {
-      id,
-      fromPublicKey: `channel-${channelIdx}`,
-      fromName: plain.senderName ?? undefined,
-      text: plain.text,
-      senderTimestamp: sec ?? undefined,
-      // Sender's clock when it has one, else when we heard it.
-      timestamp: plain.timestampSec > 0 ? plain.timestampSec * 1000 : now,
-      receivedAt: now,
-      rssi: typeof rssi === 'number' ? rssi : undefined,
-      snr: typeof snr === 'number' ? snr : undefined,
+    await storeDecryptedChannelText(plain, {
       sourceId: this.sourceId,
-      messageType: 'channel',
-      hopCount: typeof hopCount === 'number' ? hopCount : null,
-      routePath: hops && hops.length > 0 ? hops.join(',') : null,
-      // Both null when a virtual channel's key (#5552) opened it.
-      keySourceId,
-      keyChannelIdx,
-      keyFingerprint: fingerprint,
-    };
-
-    // Ignore / Block (#5408), as on every other ingest path.
-    const verdict = meshcoreMessageFilter.classify(this.sourceId, {
-      fromPublicKey: null,
-      fromName: plain.senderName,
-      text: plain.text,
-      kind: 'channel',
-    }, { countHit: false });
-    if (verdict.action === 'block') return;
-
-    // Reaction? (#5759) The id above stays derived from the RAW text.
-    let fields: Required<MeshCoreReactionFields> | null = null;
-    const parseBody = plain.senderName ? plain.text : mc1ChannelBody(plain.text);
-    if (isReactionText(parseBody) && (await isReactionsInboundEnabled(this.sourceId))) {
-      const res = await resolveInboundReaction({
-        sourceId: this.sourceId,
-        scope: 'channel',
-        channelIdx,
-        body: parseBody,
-        reactorName: plain.senderName ?? null,
-        reactorKey: null,
-        selfName: this.localNode?.name ?? null,
-        selfKey: this.localNode?.publicKey ?? null,
-        now,
-      });
-      if (res.kind === 'duplicate') return;
-      if (res.kind === 'reaction') fields = res.fields;
-    }
-    const mc1Hash = fields ? null : mc1HashForChannelWire(meshcoreWireChannelText(plain.senderName, plain.text), sec);
-
-    const inserted = await databaseService.meshcore.insertMessage({
-      id,
-      fromPublicKey: message.fromPublicKey,
-      fromName: message.fromName ?? null,
-      toPublicKey: null,
-      text: fields?.reactionEmoji ?? message.text,
-      senderTimestamp: sec,
-      mc1Hash,
-      ...(fields ?? {}),
-      timestamp: message.timestamp,
-      rssi: message.rssi ?? null,
-      snr: message.snr ?? null,
-      messageType: 'channel',
-      hopCount: message.hopCount ?? null,
-      routePath: message.routePath ?? null,
-      keySourceId: message.keySourceId ?? null,
-      keyChannelIdx: message.keyChannelIdx ?? null,
-      keyFingerprint: fingerprint,
-      createdAt: now,
-    }, this.sourceId);
-    // A relay of a message already stored: no second event.
-    if (!inserted) return;
-    meshcoreMessageFilter.countHit(this.sourceId, verdict);
-    noteVirtualChannelDecrypt(plain.key);
-
-    const poolMessage: MeshCoreMessage = fields ? { ...message, text: fields.reactionEmoji ?? message.text, ...fields } : message;
-    this.messages.push(poolMessage);
-    if (this.messages.length > MeshCoreManager.MAX_MESSAGES) {
-      this.messages = this.messages.slice(-MeshCoreManager.MAX_MESSAGES);
-    }
-    if (fields && !fields.reactionTargetId && fields.reactionFormat && fields.reactionTargetHash) {
-      notePendingReaction(this.sourceId, {
-        id,
-        reactionFormat: fields.reactionFormat,
-        reactionTargetHash: fields.reactionTargetHash,
-      });
-    }
-
-    const packetHash = meshCorePacketHashOrUndefined(rawHex);
-    const selfOrigin = await isLocalMeshCoreSenderName(plain.senderName);
-    const event: MeshCoreMessage = {
-      ...poolMessage,
-      packetHash,
-      ...(selfOrigin ? { selfOrigin: true } : {}),
-      ...(verdict.action === 'ignore' ? { filtered: 'ignore' as const } : {}),
-    };
-    dataEventEmitter.emitMeshCoreMessage(event, this.sourceId);
-    if (!fields) await this.afterMessageStored(message, mc1Hash, Promise.resolve(true));
+      rawHex,
+      buildId: (filing) =>
+        frameChannelMessageId(idPrefix, this.sourceId, filing.keyFingerprint, plain.timestampSec, plain.text),
+      snr,
+      rssi,
+      radio: { hopCount, hops },
+      self: { name: this.localNode?.name ?? null, key: this.localNode?.publicKey ?? null },
+      onStored: (poolMessage) => {
+        this.messages.push(poolMessage);
+        if (this.messages.length > MeshCoreManager.MAX_MESSAGES) {
+          this.messages = this.messages.slice(-MeshCoreManager.MAX_MESSAGES);
+        }
+      },
+      afterStored: (message, mc1Hash) => this.afterMessageStored(message, mc1Hash, Promise.resolve(true)),
+    });
   }
 
   /** True once this connection has seen a `MESH_PACKET_LOGGING` RAW line. */
@@ -6188,13 +6076,25 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
         logger.debug(`[MeshCore] Name response: ${safeJson(nameResponse)}`);
         logger.debug(`[MeshCore] Radio response: ${safeJson(radioResponse)}`);
 
-        // Repeater CLI returns "  -> > DeviceName" format
-        const nameMatch = nameResponse.match(/->\s*>\s*(.+)/);
+        // A repeater answers `get name` through its interactive console, so the
+        // reply shape varies ("  -> > Name", "  -> Name") and a console that is
+        // still booting answers "Unknown command". Parse those shapes and ask
+        // once more after a short pause when nothing usable came back, instead
+        // of showing "Unknown Repeater" for a device that has a name.
+        let repeaterName = parseRepeaterNameResponse(nameResponse);
+        if (repeaterName === null) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          try {
+            repeaterName = parseRepeaterNameResponse(await this.sendRepeaterCommand('get name'));
+          } catch (retryError) {
+            logger.debug(`[MeshCore] get name retry failed: ${(retryError as Error)?.message}`);
+          }
+        }
         const radioMatch = radioResponse.match(/(\d+\.?\d*),\s*(\d+\.?\d*),\s*(\d+),\s*(\d+)/);
 
         this.localNode = {
           publicKey: 'repeater',
-          name: nameMatch ? nameMatch[1].trim() : 'Unknown Repeater',
+          name: repeaterName ?? 'Unknown Repeater',
           advType: MeshCoreDeviceType.REPEATER,
           txPower: parseRepeaterNumber(txResponse, 'int'),
           latitude: parseRepeaterNumber(latResponse, 'float'),
@@ -6283,6 +6183,8 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           for (const key of pending) {
             const fresh = this.contacts.get(key);
             if (fresh) {
+              // Keep an Ignore / Block entry's name snapshot current (#6512).
+              meshcoreMessageFilter.noteAdvertName(this.sourceId, key, fresh.advName);
               this.emit('contacts_updated', { sourceId: this.sourceId, contact: fresh });
               dataEventEmitter.emitMeshCoreContactUpdated(fresh, this.sourceId);
               this.noteNodeTriggerChange(beforeRefresh.get(key), fresh, undefined);
@@ -6856,6 +6758,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           if (autoRetryOnMiss && !isAutoRetry && !reaction) {
             await this.maybeArmChannelRetry(msgId, text, channelIdx!, scopeOverride, senderTimestamp);
           }
+          if (!isAutoRetry && !reaction) void this.maybeArmAutoResend(msgId, sentToPublicKey!);
         } else if (toPublicKey && !reaction) {
           // DM send (#6194): the heard-by signal is additive to and independent
           // of the DM ACK machine. We can't decrypt the echo, so correlateDmEcho
@@ -6864,6 +6767,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           // `existingMessageId ?? msgId` so a resend's echo credits the original
           // row (like the channel path).
           this.registerPendingDmSend(existingMessageId ?? msgId, toPublicKey, senderTimestamp, text);
+          if (!isAutoRetry) void this.maybeArmAutoResend(msgId, toPublicKey);
         }
 
         return {
@@ -7021,6 +6925,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     dataEventEmitter.emitMeshCoreMessage(sentMessage, this.sourceId);
     this.recordMessageEvent(msgId, 'submitted', 'observed');
     this.registerPendingChannelSend(msgId, channelIdx, text, { payloadHex: built.payloadHex, senderName });
+    void this.maybeArmAutoResend(msgId, sentMessage.toPublicKey!);
     logger.debug(`[MeshCore:${this.sourceId}] Raw channel send as override name (${built.wireText.length} chars)`);
     return { ok: true, senderTimestamp: ts, message: sentMessage };
   }
@@ -7087,6 +6992,63 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       senderTimestamp,
       attempt,
     });
+    this.recordDmPathAttempt(ackCrc, messageId, toPublicKey, attempt);
+  }
+
+  /** Path-attempt log retention (#6634), same window as the trace logs. */
+  private static readonly DM_PATH_ATTEMPT_RETENTION_MS = 90 * 24 * 60 * 60_000;
+
+  /**
+   * Log the route this DM attempt used (#6634): the contact's cached out path
+   * at send time, or a flood when it has none. The #3977 flood retry resets
+   * the path before it resends, so that attempt reads back as a flood here.
+   * Never throws; the log is best-effort and must not affect delivery.
+   */
+  private recordDmPathAttempt(ackCrc: number, messageId: string, toPublicKey: string, attempt: number): void {
+    const now = Date.now();
+    // Auto Ping drops its pending entry without a timeout, so an unacked ping
+    // never settles; drop map entries older than any ack could be.
+    for (const [crc, e] of this.dmPathAttemptsByCrc) {
+      if (now - e.armedAt > 10 * 60_000) this.dmPathAttemptsByCrc.delete(crc);
+    }
+    const contact = this.contacts.get(toPublicKey) ?? this.contacts.get(toPublicKey.toLowerCase());
+    let pathHex: string | null = null;
+    let hashBytes: number | null = null;
+    if (contact && contact.pathLen != null && contact.pathLen >= 0) {
+      pathHex = contact.pathLen === 0 ? '' : (contact.outPath ?? null);
+      if (pathHex) {
+        const hops = parsePathHops(pathHex);
+        hashBytes = hops.length > 0 ? pathHashBytesOf(hops) : null;
+        if (hashBytes == null) pathHex = null;
+      }
+    }
+    let insert: Promise<void>;
+    try {
+      insert = databaseService.meshcoreDmPathAttempts
+        .insertPending({ sourceId: this.sourceId, messageId, contactPublicKey: toPublicKey, attempt, pathHex, hashBytes, sentAt: now })
+        .catch((err) => logger.debug(`[MeshCore:${this.sourceId}] DM path attempt log write failed:`, err));
+      if (now - this.dmPathAttemptsLastPrune > 24 * 60 * 60_000) {
+        this.dmPathAttemptsLastPrune = now;
+        void databaseService.meshcoreDmPathAttempts
+          .deleteOlderThan(this.sourceId, now - MeshCoreManager.DM_PATH_ATTEMPT_RETENTION_MS)
+          .catch(() => { /* best-effort */ });
+      }
+    } catch (err) {
+      // Database not ready (startup, tests): skip the log, never the send.
+      logger.debug(`[MeshCore:${this.sourceId}] DM path attempt log unavailable:`, err);
+      return;
+    }
+    this.dmPathAttemptsByCrc.set(ackCrc, { messageId, attempt, armedAt: now, insert });
+  }
+
+  /** Settle the logged attempt for `ackCrc` (#6634). Never throws. */
+  private settleDmPathAttempt(ackCrc: number, outcome: 'delivered' | 'timeout'): void {
+    const entry = this.dmPathAttemptsByCrc.get(ackCrc);
+    if (!entry) return;
+    this.dmPathAttemptsByCrc.delete(ackCrc);
+    void entry.insert
+      .then(() => databaseService.meshcoreDmPathAttempts.resolve(this.sourceId, entry.messageId, entry.attempt, outcome, Date.now()))
+      .catch((err) => logger.debug(`[MeshCore:${this.sourceId}] DM path attempt settle failed:`, err));
   }
 
   /**
@@ -7117,6 +7079,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     const pending = this.pendingDmRetries.get(ackCrc);
     if (!pending) return; // already acked (or manager torn down) — nothing to do
     this.pendingDmRetries.delete(ackCrc);
+    this.settleDmPathAttempt(ackCrc, 'timeout');
 
     if (!this.connected) {
       this.failDmDelivery(pending.messageId, ackCrc);
@@ -7383,6 +7346,9 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       return;
     }
     if (!enabled) return;
+    // Auto Resend (#6240) covers this message instead; arming both would send
+    // one more copy than the shared RESEND_MAX allows.
+    if (await this.isAutoResendActive()) return;
 
     const existing = this.pendingChannelRetries.get(messageId);
     if (existing) clearTimeout(existing.timer);
@@ -7691,7 +7657,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    * nothing older than {@link RESEND_MAX_AGE_MS}. The count and cooldown come
    * from persisted `retry` events, so a restart resets neither.
    */
-  async resendChannelMessage(messageId: string): Promise<{ id: string; resendCount: number; lastResendAt: number }> {
+  async resendChannelMessage(
+    messageId: string,
+    opts: { auto?: boolean } = {},
+  ): Promise<{ id: string; resendCount: number; lastResendAt: number }> {
     this.requireTransmit();
     if (!this.connected || this.deviceType === MeshCoreDeviceType.REPEATER) {
       throw new MeshCoreResendError('SOURCE_NOT_CONNECTED', 'Source is not connected to a companion radio');
@@ -7828,7 +7797,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           throw err;
         }
         if (!rawResult.ok) throw new MeshCoreResendError('SEND_FAILED', 'The radio did not accept the resend');
-        return this.finishUserResend(messageId, summary.resendCount, false);
+        return this.finishUserResend(messageId, summary.resendCount, false, opts.auto === true);
       }
 
       // Channel resend goes out on the channel slot; a DM resend (#6194) goes
@@ -7855,15 +7824,20 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
         throw new MeshCoreResendError('SEND_FAILED', 'The radio did not accept the resend');
       }
 
-      return this.finishUserResend(messageId, summary.resendCount, isDm);
+      return this.finishUserResend(messageId, summary.resendCount, isDm, opts.auto === true);
     });
   }
 
-  /** Record a successful user resend: ledger, persisted `retry` event, bubble update. */
+  /**
+   * Record a successful resend: ledger, persisted `retry` event, bubble update.
+   * `auto` marks an Auto Resend (#6240); it counts toward the same
+   * {@link RESEND_MAX} as a user resend (see {@link summarizeResends}).
+   */
   private async finishUserResend(
     messageId: string,
     prevCount: number,
     isDm: boolean,
+    auto = false,
   ): Promise<{ id: string; resendCount: number; lastResendAt: number }> {
     const resentAt = Date.now();
     const resendCount = prevCount + 1;
@@ -7877,7 +7851,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
         eventType: 'retry',
         provenance: 'observed',
         timestamp: resentAt,
-        detail: JSON.stringify({ attempt: resendCount, userInitiated: true }),
+        detail: JSON.stringify(auto ? { attempt: resendCount, auto: true } : { attempt: resendCount, userInitiated: true }),
       });
     } catch (err) {
       logger.warn(
@@ -7894,9 +7868,169 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       this.sourceId,
     );
     logger.info(
-      `[MeshCore:${this.sourceId}] User resend ${resendCount}/${MeshCoreManager.RESEND_MAX} of ${isDm ? 'direct' : 'channel'} message ${messageId}`,
+      `[MeshCore:${this.sourceId}] ${auto ? 'Auto' : 'User'} resend ${resendCount}/${MeshCoreManager.RESEND_MAX} of ${isDm ? 'direct' : 'channel'} message ${messageId}`,
     );
     return { id: messageId, resendCount, lastResendAt: resentAt };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Auto Resend until the Required Repeater(s) hear it (#6240)
+  // ---------------------------------------------------------------------------
+  //
+  // Opt-in per source (`meshcoreAutoResendEnabled`), and only while a Required
+  // Repeater(s) list is set. Every own channel or DM send arms a timer; on fire
+  // it goes through resendChannelMessage, so it shares every manual-resend
+  // limit: RESEND_COOLDOWN_MS between copies, RESEND_MAX copies per message
+  // (manual and auto together, persisted, so a restart resets nothing),
+  // RESEND_MAX_AGE_MS, and the refusals for a heard or delivered message.
+
+  /** How long Auto Resend pauses for a target whose rule stayed unmet after RESEND_MAX copies. */
+  static readonly AUTO_RESEND_PAUSE_MS = 60 * 60 * 1000;
+  /** Spacing between messages re-armed by the connect sweep, so a reconnect is not a burst. */
+  static readonly AUTO_RESEND_SWEEP_SPACING_MS = 5_000;
+
+  /** Pending Auto Resend timers by message id. */
+  private readonly autoResendTimers = new Map<string, NodeJS.Timeout>();
+  /**
+   * Targets (`channel-N` or a DM contact key) where Auto Resend is paused until
+   * the given time. In memory, like {@link gateRetrySuppressedUntil}: a restart
+   * forgets it, which costs at most RESEND_MAX more copies before it is set again.
+   */
+  private readonly autoResendPausedUntil = new Map<string, number>();
+
+  /** Auto Resend is on for this source AND a Required Repeater(s) list is set. Read at use, never cached. */
+  private async isAutoResendActive(): Promise<boolean> {
+    try {
+      const on = await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoResendEnabled');
+      if (on !== 'true') return false;
+      const required = await this.resolveRequiredRepeaters();
+      return required.keys.length > 0;
+    } catch (err) {
+      logger.debug(`[MeshCore:${this.sourceId}] Auto Resend setting read failed: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  private armAutoResend(messageId: string, target: string, delayMs: number): void {
+    const existing = this.autoResendTimers.get(messageId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.autoResendTimers.delete(messageId);
+      void this.runAutoResend(messageId, target);
+    }, Math.max(0, delayMs));
+    (timer as { unref?: () => void }).unref?.();
+    this.autoResendTimers.set(messageId, timer);
+  }
+
+  private clearAutoResendTimers(): void {
+    for (const timer of this.autoResendTimers.values()) clearTimeout(timer);
+    this.autoResendTimers.clear();
+  }
+
+  /** Arm Auto Resend for a just-sent message when it is on for this source. */
+  private async maybeArmAutoResend(messageId: string, target: string): Promise<void> {
+    if (!(await this.isAutoResendActive())) return;
+    this.armAutoResend(messageId, target, MeshCoreManager.RESEND_COOLDOWN_MS);
+  }
+
+  /**
+   * One Auto Resend attempt. Re-arms only on a wait (cooldown, a pending #3979
+   * retry, a DM still in its ack cascade); any other refusal or error ends
+   * Auto Resend for the message, so a failing radio cannot loop.
+   */
+  private async runAutoResend(messageId: string, target: string): Promise<void> {
+    if (!this.connected || !this.canTransmit()) return;
+    if (!(await this.isAutoResendActive())) return;
+    const pausedUntil = this.autoResendPausedUntil.get(target) ?? 0;
+    if (Date.now() < pausedUntil) return;
+    // A DM still in its firmware ack-retry cascade (#3977): wait for it.
+    if ([...this.pendingDmRetries.values()].some((r) => r.messageId === messageId)) {
+      this.armAutoResend(messageId, target, MeshCoreManager.RESEND_COOLDOWN_MS);
+      return;
+    }
+    let result: { resendCount: number };
+    try {
+      result = await this.resendChannelMessage(messageId, { auto: true });
+    } catch (err) {
+      if (err instanceof MeshCoreResendError && err.code === 'RESEND_COOLDOWN') {
+        this.armAutoResend(messageId, target, (err.retryAfterSeconds ?? 1) * 1000);
+      } else if (err instanceof MeshCoreResendError && err.code === 'AUTO_RETRY_PENDING') {
+        this.armAutoResend(messageId, target, MeshCoreManager.CHANNEL_RETRY_WINDOW_MS);
+      } else {
+        logger.debug(`[MeshCore:${this.sourceId}] Auto Resend of ${messageId} stopped: ${(err as Error).message}`);
+      }
+      return;
+    }
+    if (result.resendCount < MeshCoreManager.RESEND_MAX) {
+      this.armAutoResend(messageId, target, MeshCoreManager.RESEND_COOLDOWN_MS);
+      return;
+    }
+    // That was the last copy. One echo window later, pause the target if the
+    // rule is still unmet: a wrong Required Repeater(s) list must not cost
+    // RESEND_MAX extra floods on every message.
+    const timer = setTimeout(() => {
+      this.autoResendTimers.delete(messageId);
+      void this.pauseAutoResendIfUnmet(messageId, target);
+    }, MeshCoreManager.CHANNEL_RETRY_WINDOW_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.autoResendTimers.set(messageId, timer);
+  }
+
+  private async pauseAutoResendIfUnmet(messageId: string, target: string): Promise<void> {
+    try {
+      const required = await this.resolveRequiredRepeaters();
+      if (required.keys.length === 0) return;
+      const heard = await databaseService.meshcore.getHeardRepeatersForMessage(messageId, this.sourceId);
+      const met = requiredRepeatersHeard(
+        heard.map((h) => ({ hash: h.repeaterHash })),
+        required.keys,
+        required.mode,
+        [...this.contacts.values()].map((c) => ({ publicKey: c.publicKey, advType: c.advType ?? null })),
+      );
+      if (met) return;
+      if (!target.startsWith('channel-')) {
+        const delivered = await databaseService.messageEvents.getEventsForMessages(this.sourceId, [messageId], 'delivered');
+        if (delivered.length > 0) return;
+      }
+      const now = Date.now();
+      if ((this.autoResendPausedUntil.get(target) ?? 0) > now) return;
+      this.autoResendPausedUntil.set(target, now + MeshCoreManager.AUTO_RESEND_PAUSE_MS);
+      logger.warn(
+        `[MeshCore:${this.sourceId}] Auto Resend: required repeater rule ('${required.mode}') still unmet after ` +
+        `${MeshCoreManager.RESEND_MAX} resends to ${target.startsWith('channel-') ? target : `contact ${target.slice(0, 12)}`}; ` +
+        `pausing Auto Resend there for 1 hour. Check the Required Repeaters list: a repeater that is out of range, ` +
+        `removed from contacts, or shares a hash prefix keeps the rule unmet. Manual Resend still works.`,
+      );
+    } catch (err) {
+      logger.debug(`[MeshCore:${this.sourceId}] Auto Resend re-check failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * On connect, arm Auto Resend for this source's own sends from the last
+   * RESEND_MAX_AGE_MS. Only arms timers, spaced out; resendChannelMessage
+   * still applies the persisted count and cooldown, so a restart never sends
+   * more than RESEND_MAX copies of a message or sends one early.
+   */
+  private async armAutoResendForRecentSends(): Promise<void> {
+    if (!(await this.isAutoResendActive())) return;
+    const selfKey = this.localNode?.publicKey;
+    const now = Date.now();
+    const rows = await databaseService.meshcore.getRecentMessages(500, this.sourceId);
+    let armed = 0;
+    for (const row of rows) {
+      if (now - Number(row.timestamp) > MeshCoreManager.RESEND_MAX_AGE_MS) continue;
+      if (row.fromPublicKey !== 'local' && row.fromPublicKey !== selfKey) continue;
+      if (row.reactionEmoji || !row.toPublicKey || row.senderTimestamp == null) continue;
+      if (this.autoResendTimers.has(row.id)) continue;
+      this.armAutoResend(
+        row.id,
+        row.toPublicKey,
+        MeshCoreManager.RESEND_COOLDOWN_MS + armed * MeshCoreManager.AUTO_RESEND_SWEEP_SPACING_MS,
+      );
+      armed++;
+    }
+    if (armed > 0) logger.debug(`[MeshCore:${this.sourceId}] Auto Resend: re-armed ${armed} recent send(s) after connect`);
   }
 
   /**
@@ -8414,11 +8548,44 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     if (!this.nativeBackend) return;
     const width = size ?? await this.getDefaultPathHashSize();
     try {
-      const resp = await this.sendBridgeCommand('set_path_hash_mode', { size: width });
+      // Local serial command, no RF. Short timeout: a device that never answers
+      // must not hold up connect (this is awaited before the Virtual Node starts).
+      const resp = await this.sendBridgeCommand('set_path_hash_mode', { size: width }, 5000);
       if (!resp.success) throw new Error(resp.error || 'set_path_hash_mode failed');
+      this.sendPathHashSize = width;
     } catch (err) {
       logger.warn(`[MeshCore:${this.sourceId}] Could not apply default path hash size ${width}: ${(err as Error).message}`);
+      // The device kept its own mode: learn it so the Virtual Node can still
+      // label our sends (#6441).
+      this.sendPathHashSize = await this.readDevicePathHashSize();
     }
+  }
+
+  /**
+   * The hop-hash width the device floods with, read from DeviceInfo (#6441).
+   * `path_hash_mode` 0-2 maps to 1-3 bytes. Firmware older than protocol v10
+   * does not report it and only sends 1-byte hashes. Null when unknown.
+   */
+  private async readDevicePathHashSize(): Promise<1 | 2 | 3 | null> {
+    try {
+      const info = await this.deviceQuery();
+      if (!info) return null;
+      const mode = info.pathHashMode;
+      if (mode === 0 || mode === 1 || mode === 2) return (mode + 1) as 1 | 2 | 3;
+      if (mode === undefined && typeof info.firmwareVer === 'number' && info.firmwareVer < 10) return 1;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Hop-hash width (1-3 bytes) the node stamps on its own floods, or null while
+   * unknown (#6441). Used by the Virtual Node to encode MeshMonitor's own
+   * channel sends as "0 hops" at this width.
+   */
+  getSendPathHashSize(): 1 | 2 | 3 | null {
+    return this.sendPathHashSize;
   }
 
   /**
@@ -9083,20 +9250,32 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    */
   async addContactToDevice(
     publicKey: string,
-    opts: { confirmFull?: boolean } = {},
+    opts: {
+      confirmFull?: boolean;
+      /**
+       * Type and name to fall back on when MeshMonitor holds nothing for the
+       * key, or holds no type / name (contact-share token import, #6370).
+       * What MeshMonitor already knows always wins over the seed.
+       */
+      seed?: { advType: number; name: string };
+    } = {},
   ): Promise<AddContactToDeviceResult> {
     if (this.deviceType !== MeshCoreDeviceType.COMPANION || !this.connected) {
       return { status: 'unavailable' };
     }
     const key = publicKey.toLowerCase();
 
-    // What we know about the node: the live contact first, else the DB row.
+    // What we know about the node: the live contact first, else the DB row,
+    // else the caller's seed.
     const live = this.contacts.get(key);
     const dbNode = await databaseService.meshcore.getNodeByPublicKeyAndSource(key, this.sourceId);
-    if (!live && !dbNode) return { status: 'not_found' };
-    const advType = live?.advType ?? (dbNode?.advType as MeshCoreDeviceType | null | undefined) ?? null;
+    if (!live && !dbNode && !opts.seed) return { status: 'not_found' };
+    const advType = live?.advType
+      ?? (dbNode?.advType as MeshCoreDeviceType | null | undefined)
+      ?? (opts.seed?.advType as MeshCoreDeviceType | undefined)
+      ?? null;
     if (advType === null || advType < 1 || advType > 4) return { status: 'unknown_type' };
-    const name = live?.advName || live?.name || dbNode?.name || '';
+    const name = live?.advName || live?.name || dbNode?.name || opts.seed?.name || '';
     const latitude = live?.latitude ?? dbNode?.latitude ?? null;
     const longitude = live?.longitude ?? dbNode?.longitude ?? null;
     const isFavorite = dbNode?.isFavorite === true;
@@ -9183,6 +9362,72 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       count: typeof response.data?.count === 'number' ? response.data.count : count + 1,
       maxContacts,
     };
+  }
+
+  /**
+   * Import a contact from a MeshCore One contact-share token (#6370):
+   * `<PUBKEYHEX:type:name>`. The token carries no advert or signature, so the
+   * contact is built from key + type + name with a flood (unknown) out-path
+   * and written with CMD_ADD_UPDATE_CONTACT through {@link addContactToDevice},
+   * which supplies the full-table confirm, favourite protection and
+   * already-on-radio handling unchanged.
+   *
+   * The token is unsigned, so it never overrides what MeshMonitor or the radio
+   * already holds: a contact already on the radio keeps its out-path, flags
+   * and name (add_contact skips it), and an existing node row keeps its name
+   * and type. Only a missing row, or a row with no name / type, takes the
+   * token's values.
+   *
+   * Mesh impact: a local serial/TCP write to the companion only. Nothing is
+   * transmitted, and no advert, path discovery, new-node alert or Auto Welcome
+   * follows from it (the bulk contact refresh never fires those).
+   */
+  async importContactFromToken(
+    token: { publicKey: string; type: number; name: string },
+    opts: { confirmFull?: boolean } = {},
+  ): Promise<ImportContactTokenResult> {
+    if (this.deviceType !== MeshCoreDeviceType.COMPANION || !this.connected) {
+      return { status: 'unavailable' };
+    }
+    const key = token.publicKey.toLowerCase();
+    const selfKey = (this.localNode?.publicKey ?? '').toLowerCase();
+    if (key === selfKey) return { status: 'self' };
+
+    // An explicit import is a user re-add: lift any removal tombstone so the
+    // contact refresh that follows the add keeps it (#3878).
+    this.clearContactTombstone(key);
+
+    const result = await this.addContactToDevice(key, {
+      confirmFull: opts.confirmFull === true,
+      seed: { advType: token.type, name: token.name },
+    });
+    if (result.status === 'added' || result.status === 'already_on_device') {
+      await this.ensureImportedNodeRow(key, token.type, token.name);
+    }
+    return result;
+  }
+
+  /**
+   * Make sure an imported contact has a `meshcore_nodes` row on this source so
+   * it shows in the lists (#6370). Fills only what is missing; never renames a
+   * known node or changes its type. Writes no Last Heard of its own, since the
+   * node was not heard; the contact refresh after the add copies whatever
+   * last-modified time the radio stored for it (as for add-to-device). A row
+   * with no Last Heard is hidden by the node-age filter until the node is heard.
+   */
+  private async ensureImportedNodeRow(publicKey: string, advType: number, name: string): Promise<void> {
+    try {
+      const existing = await databaseService.meshcore.getNodeByPublicKeyAndSource(publicKey, this.sourceId);
+      const patch: { publicKey: string; name?: string; advType?: number } = { publicKey };
+      if (!existing?.name) patch.name = name;
+      if (existing?.advType === null || existing?.advType === undefined) patch.advType = advType;
+      if (existing && patch.name === undefined && patch.advType === undefined) return;
+      await databaseService.meshcore.upsertNode(patch, this.sourceId);
+    } catch (err) {
+      logger.warn(
+        `[MeshCore:${this.sourceId}] Could not record imported contact ${publicKey.substring(0, 16)}…: ${(err as Error).message}`,
+      );
+    }
   }
 
   /** Set a contact's `onDevice` flag and broadcast it (#5349). */
@@ -9671,6 +9916,151 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   }
 
   /**
+   * Last "Clear stored posts & re-sync" per room (#6579), epoch ms, mirrored
+   * from `meshcore_nodes.lastRoomClearAt`. The DB is the record; this only
+   * saves a read per room post. Loaded lazily, so a restart re-reads it.
+   */
+  private roomClearAtCache = new Map<string, number | null>();
+  /** Rooms with a clear in progress, so a double click cannot run two. */
+  private roomClearInFlight = new Set<string>();
+
+  private async getRoomClearAtCached(roomKey: string): Promise<number | null> {
+    const key = roomKey.toLowerCase();
+    if (this.roomClearAtCache.has(key)) return this.roomClearAtCache.get(key) ?? null;
+    let at: number | null;
+    try {
+      at = await databaseService.meshcore.getRoomClearAt(this.sourceId, key);
+    } catch (err) {
+      logger.debug(`[MeshCore:${this.sourceId}] Could not read lastRoomClearAt: ${(err as Error).message}`);
+      return null;
+    }
+    this.roomClearAtCache.set(key, at);
+    return at;
+  }
+
+  /**
+   * Is this room post an old one coming back after a clear (#6579)? True when
+   * the room server's post time is at or before the last clear. A post with
+   * no usable time (0) counts as new.
+   */
+  private async isRoomResyncReplay(roomKey: string, postSec: number): Promise<boolean> {
+    if (!postSec || postSec <= 0) return false;
+    const clearAt = await this.getRoomClearAtCached(roomKey);
+    return clearAt !== null && postSec * 1000 <= clearAt;
+  }
+
+  /**
+   * "Clear stored posts & re-sync" for one room server (#6579).
+   *
+   * The "which posts do I still need" cursor is the companion's
+   * ContactInfo.sync_since for the room. It goes out in every login and the
+   * room server only pushes posts newer than it, so deleting MeshMonitor's
+   * rows alone would bring nothing back. The firmware keeps sync_since when
+   * CMD_ADD_UPDATE_CONTACT hits an existing contact and sets it to 0 only for
+   * a new one, so the room contact is removed and written back with all its
+   * fields (`reset_contact_sync`). Then:
+   *   - the 30-minute cooldown is stamped in the database (restart-proof);
+   *   - this room's received posts are deleted on this source. Our own posts
+   *     stay: a room server never pushes a post back to its author;
+   *   - the in-memory login flag is dropped. With auto-sync on, the Room Sync
+   *     scheduler owes the room one login (lastRoomClearAt newer than the
+   *     last login) and makes it on its normal tick, inside its 60s TX floor
+   *     and failure back-off. Nothing here transmits.
+   * MeshMonitor's node row (name, saved password, favourite, sync settings)
+   * is never deleted.
+   */
+  async clearRoomPostsAndResync(roomPublicKey: string, now: number = Date.now()): Promise<ClearRoomPostsResult> {
+    if (this.deviceType !== MeshCoreDeviceType.COMPANION || !this.connected) {
+      return { status: 'unavailable' };
+    }
+    const key = roomPublicKey.toLowerCase();
+    const live = this.contacts.get(key);
+    const dbNode = await databaseService.meshcore.getNodeByPublicKeyAndSource(key, this.sourceId);
+    const advType = live?.advType ?? dbNode?.advType ?? null;
+    if (advType !== MeshCoreDeviceType.ROOM_SERVER) return { status: 'not_room' };
+    if (this.roomClearInFlight.has(key)) return { status: 'busy' };
+    this.roomClearInFlight.add(key);
+    try {
+      const lastClear = await databaseService.meshcore.getRoomClearAt(this.sourceId, key);
+      if (lastClear !== null && now - lastClear < ROOM_CLEAR_COOLDOWN_MS) {
+        return { status: 'cooldown', retryAfterMs: lastClear + ROOM_CLEAR_COOLDOWN_MS - now };
+      }
+
+      const response = await this.sendBridgeCommand('reset_contact_sync', { public_key: key });
+      if (!response.success) {
+        if (response.error === MESHCORE_CONTACT_NOT_ON_DEVICE) return { status: 'not_on_device' };
+        return { status: 'failed', error: response.error || 'The radio did not reset the room contact' };
+      }
+      if (response.data?.removed !== true) {
+        return { status: 'failed', error: 'The radio did not remove the room contact' };
+      }
+      if (response.data?.readded !== true) {
+        // Removed but not written back: put it back from what MeshMonitor
+        // knows (flood path until the next advert) so logins keep working.
+        logger.warn(`[MeshCore:${this.sourceId}] Room ${key.substring(0, 12)}… removed but not re-added; restoring from the stored contact`);
+        const restored = await this.addContactToDevice(key, { confirmFull: true });
+        if (restored.status !== 'added' && restored.status !== 'already_on_device') {
+          await this.markContactOnDevice(key, false);
+          return {
+            status: 'failed',
+            error: 'The room contact was removed from the radio but could not be added back. Use "Add to radio" on the room.',
+            contactMissing: true,
+          };
+        }
+      }
+
+      // The device cursor is reset: start the cooldown before anything else
+      // can fail, so a retry cannot reset it again inside the window.
+      await databaseService.meshcore.recordRoomClear(this.sourceId, key, now);
+      this.roomClearAtCache.set(key, now);
+
+      const deleted = await this.purgeRoomPosts(key);
+      // Login state is keyed by the raw key as given at login, so drop both forms.
+      this.roomLoggedInNodes.delete(key);
+      this.roomLoggedInNodes.delete(roomPublicKey);
+      await this.markContactOnDevice(key, true);
+
+      const config = await databaseService.meshcore.getRoomSyncConfig(this.sourceId, key).catch(() => null);
+      const resyncQueued = config?.enabled === true;
+      logger.info(
+        `[MeshCore:${this.sourceId}] Cleared ${deleted} stored post(s) for room ${key.substring(0, 12)}… and reset its sync cursor` +
+        (resyncQueued ? ' (Room Sync will log in on its next slot)' : ' (log in to pull the posts again)'),
+      );
+      return { status: 'done', deleted, resyncQueued, clearedAt: now };
+    } catch (error) {
+      logger.error(`[MeshCore:${this.sourceId}] clearRoomPostsAndResync threw:`, error);
+      return { status: 'failed', error: (error as Error).message };
+    } finally {
+      this.roomClearInFlight.delete(key);
+    }
+  }
+
+  /**
+   * Delete the room's RECEIVED posts on this source (#6579), plus any
+   * reactions pointing at them, and tell clients. Our own posts stay: the
+   * room server never sends a post back to its author, so a deleted one
+   * could not come back.
+   */
+  private async purgeRoomPosts(roomKey: string): Promise<number> {
+    const rows = await databaseService.meshcore.getMessageEndpointsForSource(this.sourceId, 'room_post');
+    const selfKey = this.localNode?.publicKey;
+    const ids = rows
+      .filter(r => r.messageType === 'room_post'
+        && MeshCoreManager.keysMatch(r.toPublicKey, roomKey)
+        && r.fromPublicKey !== 'local'
+        && !MeshCoreManager.keysMatch(r.fromPublicKey, selfKey))
+      .map(r => r.id);
+    if (ids.length === 0) return 0;
+    const count = await databaseService.meshcore.deleteMessagesByIds(ids, this.sourceId);
+    const gone = await this.deleteReactionsOf(ids);
+    const deleted = new Set([...ids, ...gone]);
+    this.messages = this.messages.filter(m => !deleted.has(m.id));
+    invalidatePendingReactions(this.sourceId);
+    dataEventEmitter.emitMeshCoreMessagesDeleted({ ids: [...deleted] }, this.sourceId);
+    return count;
+  }
+
+  /**
    * Rename a contact in the device's saved contact table, keeping its type,
    * flags, route and advert fields as the device holds them. On success the
    * in-memory contact + meshcore_nodes row take the new name. Companion only;
@@ -10058,6 +10448,8 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       signal?: AbortSignal;
       onProgress?: (event: NeighboursFetchEvent) => void;
       minIntervalMs?: number;
+      /** Manual fetch: page 1 takes its slot through the manual queue (#6493). */
+      manualSlot?: { ownerKey: string; requestId?: string; onGranted?: (grantedAt: number) => void | Promise<void> };
     },
   ): Promise<NeighboursFetchSummary> {
     const manual = opts.mode === 'manual';
@@ -10068,6 +10460,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       orderBy: manual ? NEIGHBOURS_ORDER_NEWEST : NEIGHBOURS_ORDER_STRONGEST,
       minIntervalMs: opts.minIntervalMs ?? MESH_TX_FLOOR_MS,
       firstSlotReserved: opts.firstSlotReserved,
+      manualSlot: opts.manualSlot && {
+        ...opts.manualSlot,
+        beforeClaim: () => !opts.signal?.aborted && this.isConnected() && !this.isReceiveOnly(),
+      },
       signal: opts.signal,
       onProgress: onProgress
         ? (event) => {
@@ -10080,7 +10476,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
         : undefined,
     });
 
-    if (result.outcome === 'cancelled' || result.outcome === 'failed') {
+    if (result.outcome === 'cancelled' || result.outcome === 'failed' || result.outcome === 'superseded') {
       logger.info(
         `[MeshCore:${this.sourceId}] Neighbour fetch for ${keyShort}… ${result.outcome} after ` +
           `${result.pagesFetched} page(s): ${result.neighbours.length} of ${result.total ?? '?'} collected` +
@@ -10589,6 +10985,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       // A success that raced a cancel is still a cancel: the user asked us
       // to stop, so the UI must not flip to "logged in" behind their back.
       if (signal?.aborted) return { result: null, outcome: 'cancelled', attempts: attempt };
+      if (outcome === 'ok') await this.recordRoomJoined(publicKey);
       if (outcome !== 'no_reply') return { result, outcome, attempts: attempt };
       // Not a Companion: nothing went on the air, and retrying cannot help.
       if (this.deviceType !== MeshCoreDeviceType.COMPANION) return { result, outcome, attempts: attempt };
@@ -10602,6 +10999,25 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     }
     logger.warn(`[MeshCore:${this.sourceId}] Login to ${short} got no reply after ${maxAttempts} attempts`);
     return { result: null, outcome: 'no_reply', attempts: maxAttempts };
+  }
+
+  /**
+   * Record "joined" after a successful login to a room server (#6408). Every
+   * login path (Rooms UI, remote console, Room Sync) passes through
+   * `loginToNodeWithRetry`, so this one hook covers them all. The room's ACL
+   * now holds our companion key, so Room Sync may later re-join with a blank
+   * password. Stores no secret. Skips contacts known NOT to be rooms; a
+   * contact missing from the map is stamped anyway (harmless on a non-room
+   * row, since only room rows are ever read). Best-effort: never throws.
+   */
+  private async recordRoomJoined(publicKey: string): Promise<void> {
+    const contact = this.contacts.get(publicKey);
+    if (contact && contact.advType !== 3) return;
+    try {
+      await databaseService.meshcore.recordRoomLoginOk(this.sourceId, publicKey);
+    } catch (err) {
+      logger.debug(`[MeshCore:${this.sourceId}] could not record room join for ${publicKey.substring(0, 8)}…: ${(err as Error).message}`);
+    }
   }
 
   /**
@@ -12349,6 +12765,34 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     this.lastMeshTxAt = when;
   }
 
+  /**
+   * Per-source queue of manual actions waiting for the next mesh-TX slot
+   * (#6493). In memory on purpose; the floor above is unchanged.
+   */
+  private readonly manualTxQueue = new ManualMeshTxQueue(this);
+
+  /** Wait for the next slot and take it ahead of schedulers; stamps the floor on grant. */
+  waitForManualMeshTxSlot(o: ManualMeshTxRequest): Promise<ManualMeshTxResult> {
+    return this.manualTxQueue.waitForSlot(o);
+  }
+
+  /** True while a manual request waits; schedulers and auto-ping skip their tick. */
+  hasManualMeshReservation(): boolean {
+    return this.manualTxQueue.isHeld();
+  }
+
+  /**
+   * Atomic claim for schedulers and pager pages 2+: false while a reservation
+   * is held or the floor is closed, otherwise stamps the floor.
+   */
+  tryClaimMeshTxSlot(now: number = Date.now(), floorMs: number = MESH_TX_FLOOR_MS): boolean {
+    return this.manualTxQueue.tryClaim(now, floorMs);
+  }
+
+  getManualMeshTxStatus(ownerKey: string, requestId: string): ManualMeshTxStatus | null {
+    return this.manualTxQueue.status(ownerKey, requestId);
+  }
+
   // ============ Remote-node telemetry (companion only, RF) ============
   //
   // `requestRemoteTelemetry` puts a binary req-telemetry packet on the
@@ -12664,6 +13108,11 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
   getLocalNode(): MeshCoreNode | null {
     return this.localNode;
+  }
+
+  /** What the attached device is (companion, repeater, room server); UNKNOWN until detected. */
+  getDeviceType(): MeshCoreDeviceType {
+    return this.deviceType;
   }
 
   getContacts(): MeshCoreContact[] {
@@ -13181,8 +13630,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       if (Number.isFinite(ts) && (lastResendAt === null || ts > lastResendAt)) lastResendAt = ts;
       if (!e.detail) continue;
       try {
-        const parsed = JSON.parse(e.detail) as { userInitiated?: unknown };
-        if (parsed && parsed.userInitiated === true) resendCount++;
+        // User resends (#5512) and Auto Resends (#6240) share one count; the
+        // one-shot #3979 retry carries neither flag and is not counted.
+        const parsed = JSON.parse(e.detail) as { userInitiated?: unknown; auto?: unknown };
+        if (parsed && (parsed.userInitiated === true || parsed.auto === true)) resendCount++;
       } catch {
         // Malformed detail — a retry, but not one we can call user-initiated.
       }
@@ -13728,6 +14179,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
       logger.debug(`[MeshCore:${this.sourceId}] Auto-pathfinding: running on ${companions.length} companions + ${repeaters.length} repeaters`);
 
+      let claimMisses = 0;
       for (let i = 0; i < targets.length; i++) {
         if (!this.connected) break;
         // #5170: re-checked per-target (and immediately after the
@@ -13747,6 +14199,22 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           break;
         }
         const t = targets[i];
+        // Per-source 60 s TX floor + manual queue (#6500): claim BEFORE any
+        // send. A refused claim sends nothing and counts nothing; wait one
+        // interval and retry this target, then leave it for the next run.
+        if (!this.tryClaimMeshTxSlot()) {
+          claimMisses++;
+          if (claimMisses < AUTO_PATHFINDING_MAX_CLAIM_MISSES) {
+            logger.debug(`[MeshCore:${this.sourceId}] Auto-pathfinding: TX slot busy, retrying ${t.name} in ${intervalMinutes}m`);
+            await new Promise(resolve => setTimeout(resolve, intervalMs));
+            i--;
+            continue;
+          }
+          logger.debug(`[MeshCore:${this.sourceId}] Auto-pathfinding: TX slot busy, skipping ${t.name} until next run`);
+        }
+        const claimed = claimMisses < AUTO_PATHFINDING_MAX_CLAIM_MISSES;
+        claimMisses = 0;
+        if (!claimed) continue;
         try {
           if (t.op === 'discover_path') {
             const ok = await this.discoverContactPath(t.key, { automatic: true });
@@ -13949,10 +14417,11 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     // One call for every channel (#6316): part by part, so each channel gets
     // its parts in order. `sent` counts channels where every part went out.
     const split = (await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceSplitLongMessages')) === 'true';
+    const senderName = (await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceSenderName')) || undefined;
     let sent = 0;
     try {
       const res = await this.sendAutomatedText(rendered, {
-        channelIdxs: channelIndexes, scopeOverride, split, label: 'Auto-announce',
+        channelIdxs: channelIndexes, scopeOverride, split, label: 'Auto-announce', senderName,
       });
       sent = res.perTarget.filter((t) => t.sentParts === res.totalParts && res.totalParts > 0).length;
     } catch (err) {
@@ -14162,7 +14631,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       }
       if (channelIndexes.length === 0) return false;
       return (await this.sendAutomatedText(text, {
-        channelIdxs: channelIndexes, scopeOverride, split, label,
+        channelIdxs: channelIndexes, scopeOverride, split, label, senderName: trigger.senderName,
         // M5: 10 s between channels so floods do not step on each other.
         targetGapMs: MESHCORE_TIMER_CHANNEL_GAP_MS,
       })).ok;
@@ -14242,7 +14711,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     isDM: boolean,
     channelIdx: number | undefined,
     trigger: MeshCoreAutoResponderTrigger,
+    hops: number | null,
+    route: string | null,
   ): Record<string, string> {
+    const routing = this.routeTokenValues(hops, route, message.scopeName, message.scopeCode);
     const env: Record<string, string> = {
       MESSAGE: message.text || '',
       FROM_NODE: message.fromPublicKey || '',
@@ -14255,6 +14727,13 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
                           : this.deviceType === MeshCoreDeviceType.REPEATER ? 'repeater'
                           : this.deviceType === MeshCoreDeviceType.ROOM_SERVER ? 'room_server'
                           : 'unknown',
+      // Same values the {HOPS}/{ROUTE}/{ROUTE_NAMES}/{HASH_SIZE}/{SCOPE}
+      // reply tokens render, "—" included (#6402).
+      HOPS: routing.hopsStr,
+      ROUTE: routing.routeStr,
+      ROUTE_NAMES: routing.routeNamesStr,
+      HASH_SIZE: routing.hashSizeStr,
+      SCOPE: routing.scopeStr,
     };
     if (message.snr !== undefined && message.snr !== null) {
       env.SNR = String(message.snr);
@@ -14374,7 +14853,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     const result = await runScript({ scriptPath, scriptArgs: argv, env });
 
     if (!result.success) {
-      logger.warn(`[MeshCore:${this.sourceId}] ${triggerLabel} script error: ${result.error}${result.stderr ? ` | stderr: ${result.stderr.substring(0, 200)}` : ''}`);
+      logger.warn(`[MeshCore:${this.sourceId}] ${triggerLabel} script error: ${scrubScriptSecrets(result.error ?? '')}${result.stderr ? ` | stderr: ${scrubScriptSecrets(result.stderr).substring(0, 200)}` : ''}`);
       return result;
     }
 
@@ -14387,7 +14866,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       try {
         const ok = await dispatch(trimmed, allowSplit);
         if (!ok) {
-          logger.warn(`[MeshCore:${this.sourceId}] ${triggerLabel} script: send failed for "${trimmed.substring(0, 50)}"`);
+          logger.warn(`[MeshCore:${this.sourceId}] ${triggerLabel} script: send failed for "${scrubScriptSecrets(trimmed).substring(0, 50)}"`);
         }
       } catch (err) {
         logger.warn(`[MeshCore:${this.sourceId}] ${triggerLabel} script: send threw: ${(err as Error).message}`);
@@ -14503,6 +14982,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           if (typeof channelIdx === 'number') {
             return (await this.sendAutomatedText(text, {
               channelIdxs: [channelIdx], scopeOverride, split, label: `Auto-responder ${trigger.id}`,
+              senderName: trigger.senderName,
             })).ok;
           }
           return false;
@@ -14523,7 +15003,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
             logger.warn(`[MeshCore:${this.sourceId}] Auto-responder ${trigger.id}: script trigger missing scriptPath`);
             continue;
           }
-          const env = this.buildMeshCoreResponderScriptEnv(message, isDM, channelIdx, trigger);
+          const env = this.buildMeshCoreResponderScriptEnv(message, isDM, channelIdx, trigger, hops, route);
           // Captured params reach the script as PARAM_<name>, as on Meshtastic.
           for (const [key, value] of Object.entries(match.params)) env[`PARAM_${key}`] = value;
           await this.runMeshCoreScript(trigger.scriptPath, trigger.scriptArgs, env, dispatch, `Auto-responder ${trigger.id}`);
@@ -14609,6 +15089,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       sendReply: (text, publicKey) => this.sendMessage(text, publicKey),
       markPingFailed: (messageId, ackCrc) => this.failDmDelivery(messageId, ackCrc),
       recordMeshTx: () => this.recordMeshTx(),
+      hasManualMeshReservation: () => this.hasManualMeshReservation(),
     });
   }
 
@@ -14885,24 +15366,17 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     return compileAutoAckRegex(pattern).regex;
   }
 
-  private replaceAutoAckTokens(
-    template: string,
-    senderPubKey: string,
-    senderName: string | undefined,
-    snr: number | undefined,
-    timestamp: number,
+  /**
+   * Per-message routing values shared by the reply tokens ({HOPS}/{ROUTE}/
+   * {ROUTE_NAMES}/{HASH_SIZE}/{SCOPE}) and the responder script env (#6402),
+   * so a script sees exactly what a text template would render.
+   */
+  private routeTokenValues(
     hops: number | null,
     route: string | null,
     scopeName?: string | null,
     scopeCode?: number | null,
-  ): string {
-    const date = new Date(timestamp);
-    const longName = senderName || `${senderPubKey.substring(0, 8)}…`;
-    const shortName = senderName ? senderName.substring(0, 4) : senderPubKey.substring(0, 4);
-    const nodeId = `!${senderPubKey.substring(0, 8)}`;
-    const snrStr = snr !== undefined && snr !== null ? snr.toFixed(1) : '—';
-    const dateStr = date.toLocaleDateString('en-US');
-    const timeStr = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  ): { hopsStr: string; routeStr: string; routeNamesStr: string; hashSizeStr: string; scopeStr: string } {
     const hopsStr = hops !== null ? String(hops) : '—';
     // {ROUTE} expands the cached hop-hash chain into a compact
     // arrow-separated list (e.g. "a3→7f→02"). Arrows have no surrounding
@@ -14941,6 +15415,29 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     } else {
       scopeStr = '—';
     }
+    return { hopsStr, routeStr, routeNamesStr, hashSizeStr, scopeStr };
+  }
+
+  private replaceAutoAckTokens(
+    template: string,
+    senderPubKey: string,
+    senderName: string | undefined,
+    snr: number | undefined,
+    timestamp: number,
+    hops: number | null,
+    route: string | null,
+    scopeName?: string | null,
+    scopeCode?: number | null,
+  ): string {
+    const date = new Date(timestamp);
+    const longName = senderName || `${senderPubKey.substring(0, 8)}…`;
+    const shortName = senderName ? senderName.substring(0, 4) : senderPubKey.substring(0, 4);
+    const nodeId = `!${senderPubKey.substring(0, 8)}`;
+    const snrStr = snr !== undefined && snr !== null ? snr.toFixed(1) : '—';
+    const dateStr = date.toLocaleDateString('en-US');
+    const timeStr = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const { hopsStr, routeStr, routeNamesStr, hashSizeStr, scopeStr } =
+      this.routeTokenValues(hops, route, scopeName, scopeCode);
 
     return template
       .replace(/\{NODE_ID\}/g, nodeId)
@@ -15185,10 +15682,21 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       sequenceKey?: string;
       /** Wait between channels within one part (M5, multi-channel timers). */
       targetGapMs?: number;
+      /**
+       * Channel sends only (#6341 P4): send as this name through the raw path.
+       * A DM ignores it. A name the source does not allow, or a radio that
+       * cannot send raw, falls back to the normal send under the node name.
+       */
+      senderName?: string;
     },
   ): Promise<AutomatedTextResult> {
     const isDm = opts.toPublicKey !== undefined;
-    const plan = planMeshCoreTextParts(text, { isDm, nodeName: this.localNode?.name, split: opts.split });
+    const localName = this.localNode?.name;
+    const asName = !isDm && opts.senderName ? await this.resolveAutomatedSenderName(opts.senderName, opts.label) : null;
+    const plan = planMeshCoreTextParts(text, {
+      isDm, nodeName: localName, split: opts.split,
+      maxBytesOverride: asName ? automatedSenderNameMaxBytes(asName, localName) : undefined,
+    });
     const targets = isDm
       ? [{ name: 'DM', channel: undefined as number | undefined }]
       : (opts.channelIdxs ?? []).map((c) => ({ name: `channel ${c}`, channel: c as number | undefined }));
@@ -15197,16 +15705,91 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       gapMs: MESHCORE_SPLIT_PART_GAP_MS,
       targetGapMs: opts.targetGapMs,
       // Trigger + real destination (the DM target name is just "DM").
-      sequenceKey: `${opts.sequenceKey ?? opts.label}|${isDm ? `dm:${opts.toPublicKey}` : `ch:${(opts.channelIdxs ?? []).join(',')}`}`,
+      sequenceKey: `${opts.sequenceKey ?? opts.label}|${isDm ? `dm:${opts.toPublicKey}` : `ch:${(opts.channelIdxs ?? []).join(',')}`}${asName ? `|as:${asName}` : ''}`,
       canTransmit: () => this.canTransmit(),
       logPrefix: `[MeshCore:${this.sourceId}]`,
       label: opts.label,
-      sendPart: (t, part) => isDm
-        ? this.sendMessage(part, opts.toPublicKey, undefined, opts.scopeOverride)
+      sendPart: (t, part) => {
+        if (isDm) return this.sendMessage(part, opts.toPublicKey, undefined, opts.scopeOverride);
+        if (asName) return this.sendPartAs(part, t.channel as number, asName, opts.scopeOverride, opts.label);
         // Automated sender: opt into channel-send auto-retry (#3979).
-        : this.sendMessage(part, undefined, t.channel, opts.scopeOverride, true),
+        return this.sendMessage(part, undefined, t.channel, opts.scopeOverride, true);
+      },
     });
   }
+
+  /**
+   * One part under a sender name. A refusal drops this target's later parts
+   * (false), like any failed part. It never switches names or retries.
+   * `TxDisabledError` propagates so the caller still records a skip.
+   */
+  private async sendPartAs(
+    part: string, channel: number, name: string, scopeOverride: string | null | undefined, label: string,
+  ): Promise<boolean> {
+    try {
+      return (await this.sendChannelMessageAs(part, channel, name, scopeOverride)).ok;
+    } catch (err) {
+      if (isMeshCoreSenderNameError(err)) {
+        logger.warn(`[MeshCore:${this.sourceId}] ${label}: send as "${name}" refused (${err.code}); this target drops its later parts`);
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Decide, once per automated channel send, whether to use the sender name.
+   * Returns the name to send raw under, or null for the normal send. A refused
+   * name or a radio that cannot send raw falls back to the node's own name with
+   * a warning (#6341 P4): the real name is always honest, and skipping would
+   * drop scheduled or reply traffic without a sound.
+   */
+  private async resolveAutomatedSenderName(raw: string, label: string): Promise<string | null> {
+    const decision = await decideSenderName({
+      sourceId: this.sourceId, raw, isDm: false, hasChannel: true, localNodeName: this.localNode?.name,
+    });
+    if (decision.kind === 'none') return null;
+    if (decision.kind === 'reject') {
+      this.warnSenderNameFallback(label, raw, decision.code, decision.message);
+      return null;
+    }
+    const ver = this.localNode?.firmwareVer;
+    if (this.deviceType !== MeshCoreDeviceType.COMPANION) {
+      this.warnSenderNameFallback(label, decision.name, 'SOURCE_NOT_COMPANION', 'the source is not a companion radio');
+      return null;
+    }
+    if (typeof ver !== 'number' || ver < MIN_RAW_PACKET_FW_VER) {
+      this.warnSenderNameFallback(label, decision.name, 'FIRMWARE_UNSUPPORTED',
+        `the radio needs companion protocol v${MIN_RAW_PACKET_FW_VER}+`);
+      return null;
+    }
+    let info: MeshCoreDeviceInfo | null = null;
+    try {
+      info = await this.deviceQuery();
+    } catch (err) {
+      logger.debug(`[MeshCore:${this.sourceId}] ${label}: device query for sender name failed: ${(err as Error).message}`);
+    }
+    if (info?.repeat === true) {
+      this.warnSenderNameFallback(label, decision.name, 'CLIENT_REPEAT_ON', 'client repeat is on for this companion');
+      return null;
+    }
+    return decision.name;
+  }
+
+  /** Warn once per (source, label, name, code), then debug, so a busy responder cannot flood the log. */
+  private warnSenderNameFallback(label: string, name: string, code: string, why: string): void {
+    const key = `${this.sourceId}|${label}|${name}|${code}`;
+    const msg = `[MeshCore:${this.sourceId}] ${label}: cannot send as "${name}" (${code}: ${why}); sending under the node name`;
+    if (this.warnedSenderNameFallbacks.has(key)) {
+      logger.debug(msg);
+      return;
+    }
+    if (this.warnedSenderNameFallbacks.size > 500) this.warnedSenderNameFallbacks.clear();
+    this.warnedSenderNameFallbacks.add(key);
+    logger.warn(`${msg} (further fallbacks for it log at debug)`);
+  }
+
+  private readonly warnedSenderNameFallbacks = new Set<string>(); // per source: one busy source never resets another
 
   private async attemptReconnect(): Promise<void> {
     if (!this.shouldReconnect || !this.config) return;

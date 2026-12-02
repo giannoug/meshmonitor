@@ -129,6 +129,8 @@ const POSTGRES_CREATE = `
     "messageBodyTemplate" TEXT,
     "messageTextMaxPush" INTEGER,
     "messageTextMaxApprise" INTEGER,
+    "pushSourceIds" TEXT,
+    "meshDefaultsSaved" BOOLEAN DEFAULT FALSE,
     "createdAt" BIGINT NOT NULL,
     "updatedAt" BIGINT NOT NULL,
     UNIQUE("userId", "sourceId")
@@ -149,7 +151,7 @@ const POSTGRES_CREATE = `
     "hopStart" INTEGER,
     "hopLimit" INTEGER,
     "relayNode" BIGINT,
-    "replyId" INTEGER,
+    "replyId" BIGINT,
     emoji INTEGER,
     "viaMqtt" BOOLEAN,
     "rxSnr" DOUBLE PRECISION,
@@ -277,6 +279,8 @@ const MYSQL_CREATE = `
     messageBodyTemplate TEXT,
     messageTextMaxPush INT,
     messageTextMaxApprise INT,
+    pushSourceIds TEXT,
+    meshDefaultsSaved BOOLEAN DEFAULT FALSE,
     createdAt BIGINT NOT NULL,
     updatedAt BIGINT NOT NULL,
     FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
@@ -297,7 +301,7 @@ const MYSQL_CREATE = `
     hopStart INTEGER,
     hopLimit INTEGER,
     relayNode BIGINT,
-    replyId INTEGER,
+    replyId BIGINT,
     emoji INTEGER,
     viaMqtt BOOLEAN,
     rxSnr DOUBLE,
@@ -412,6 +416,59 @@ function runNotificationsTests(getBackend: () => TestBackend) {
     // Insert test nodes for message foreign keys
     await backend.exec(insertNodeSql(backend, 1));
     await backend.exec(insertNodeSql(backend, 2));
+  });
+
+  // ============ MESH-WIDE ROW (#5729) ============
+
+  describe('Mesh-wide row (#5729)', () => {
+    it('setPushSourceIds writes an unsaved row that no "who has X on" read counts', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      await backend.exec(insertUserSql(backend, 1, 'meshuser'));
+
+      await repo.setPushSourceIds(1, ['src-b', 'src-a', 'src-a']);
+
+      expect(await repo.getMeshPreferences(1)).toMatchObject({ saved: false, pushSourceIds: ['src-a', 'src-b'] });
+      expect(await repo.getUserPreferenceRows(1)).toEqual([]);
+      expect(await repo.getUsersWithServiceEnabled('web_push')).toEqual([]);
+      expect(await repo.getUsersWithServiceEnabled('apprise')).toEqual([]);
+      expect(await repo.getUsersWithInactiveNodeNotifications()).toEqual([]);
+      expect(await repo.getOverrideSourceIds(1)).toEqual([]);
+
+      await repo.setPushSourceIds(1, null);
+      expect((await repo.getMeshPreferences(1))?.pushSourceIds).toBeNull();
+    });
+
+    it('a mesh-wide save marks the row saved and keeps the push list unless given', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      await backend.exec(insertUserSql(backend, 1, 'meshuser'));
+      await repo.setPushSourceIds(1, ['src-a']);
+
+      await repo.saveUserPreferences(1, makeDefaultPrefs({ notifyOnNewNode: true, enableApprise: true }), '__mesh__', { meshDefaultsSaved: true });
+
+      const mesh = await repo.getMeshPreferences(1);
+      expect(mesh).toMatchObject({ saved: true, pushSourceIds: ['src-a'] });
+      expect(mesh?.prefs.notifyOnNewNode).toBe(true);
+      expect(await repo.getUserPreferenceRows(1)).toHaveLength(1);
+      expect(await repo.getUsersWithServiceEnabled('apprise')).toEqual([1]);
+    });
+
+    it('deleteUserPreferences drops one source row; getOverrideSourceIds lists real sources only', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      await backend.exec(insertUserSql(backend, 1, 'meshuser'));
+      await repo.saveUserPreferences(1, makeDefaultPrefs(), 'src-a');
+      await repo.saveUserPreferences(1, makeDefaultPrefs(), 'src-b');
+      await repo.saveUserPreferences(1, makeDefaultPrefs(), '');
+      await repo.setPushSourceIds(1, null);
+
+      expect((await repo.getOverrideSourceIds(1)).sort()).toEqual(['src-a', 'src-b']);
+      expect(await repo.deleteUserPreferences(1, 'src-a')).toBe(true);
+      expect(await repo.deleteUserPreferences(1, 'src-a')).toBe(false);
+      expect(await repo.getOverrideSourceIds(1)).toEqual(['src-b']);
+      expect(await repo.getMeshPreferences(1)).not.toBeNull();
+    });
   });
 
   // ============ PUSH SUBSCRIPTIONS ============
@@ -1218,6 +1275,98 @@ function runNotificationsTests(getBackend: () => TestBackend) {
       // sidebar dot and per-channel badge stay in sync with the hidden-MQTT view.
       const rfOnly = await repo.getUnreadCountsByChannelAsync(1, undefined, ALL_SOURCES, true);
       expect(rfOnly[0]).toBe(2);
+    });
+  });
+
+  // ============ Per-user read rows (#6505) ============
+
+  describe('mark-read is per user (#6505)', () => {
+    async function seedTwoUsers(backend: TestBackend) {
+      await backend.exec(insertUserSql(backend, 1, 'user1'));
+      await backend.exec(insertUserSql(backend, 2, 'user2'));
+    }
+
+    it('channel: user 2 can mark a message user 1 already read', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      const repo = new NotificationsRepository(backend.drizzleDb, backend.dbType);
+      await seedTwoUsers(backend);
+      await backend.exec(insertMessageSql(backend, 'c1', 0, 1, 1000));
+
+      expect(await repo.markChannelMessagesAsRead(0, 1)).toBe(1);
+      expect((await repo.getUnreadCountsByChannelAsync(2, undefined, ALL_SOURCES))[0]).toBe(1);
+
+      expect(await repo.markChannelMessagesAsRead(0, 2)).toBe(1);
+      expect((await repo.getUnreadCountsByChannelAsync(2, undefined, ALL_SOURCES))[0] ?? 0).toBe(0);
+      expect((await repo.getUnreadCountsByChannelAsync(1, undefined, ALL_SOURCES))[0] ?? 0).toBe(0);
+
+      // Marking again inserts nothing new.
+      expect(await repo.markChannelMessagesAsRead(0, 2)).toBe(0);
+    });
+
+    it('DM: user 2 can mark a message user 1 already read', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      const repo = new NotificationsRepository(backend.drizzleDb, backend.dbType);
+      await seedTwoUsers(backend);
+      await backend.exec(insertMessageSql(backend, 'd1', -1, 1, 1000, '!remote', '!local'));
+
+      expect(await repo.getUnreadDMCountAsync('!local', '!remote', 2, ALL_SOURCES)).toBe(1);
+      expect(await repo.markDMMessagesAsRead('!local', '!remote', 1)).toBe(1);
+      expect(await repo.getUnreadDMCountAsync('!local', '!remote', 2, ALL_SOURCES)).toBe(1);
+
+      expect(await repo.markDMMessagesAsRead('!local', '!remote', 2)).toBe(1);
+      expect(await repo.getUnreadDMCountAsync('!local', '!remote', 2, ALL_SOURCES)).toBe(0);
+    });
+
+    it('by id: user 2 can mark a message user 1 already read', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      const repo = new NotificationsRepository(backend.drizzleDb, backend.dbType);
+      await seedTwoUsers(backend);
+      await backend.exec(insertMessageSql(backend, 'i1', 0, 1, 1000));
+
+      await repo.markMessagesAsReadByIds(['i1'], 1);
+      expect((await repo.getUnreadCountsByChannelAsync(2, undefined, ALL_SOURCES))[0]).toBe(1);
+
+      await repo.markMessagesAsReadByIds(['i1'], 2);
+      expect((await repo.getUnreadCountsByChannelAsync(2, undefined, ALL_SOURCES))[0] ?? 0).toBe(0);
+    });
+  });
+
+  // ============ getUnreadOwnReplyRowsAsync (#5254) ============
+
+  describe('getUnreadOwnReplyRowsAsync — replies to own messages (#5254)', () => {
+    it('finds unread replies whose parent this source\'s own node sent, on every backend', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+
+      const setReply = (id: string, replyId: number) => backend.exec(
+        backend.dbType === 'postgres'
+          ? `UPDATE messages SET "replyId" = ${replyId} WHERE id = '${id}'`
+          : `UPDATE messages SET replyId = ${replyId} WHERE id = '${id}'`,
+      );
+
+      await backend.exec(insertUserSql(backend, 1, 'testuser'));
+      // Parents: ours (local node 10 on src) and someone else's. Packet ids
+      // above 2^31 check the unsigned range survives the cast.
+      await backend.exec(insertMessageWithSourceSql(backend, 'src_10_3000000000', 0, 1, 1000, 'src', '!local'));
+      await backend.exec(insertMessageWithSourceSql(backend, 'src_20_600', 0, 1, 1000, 'src', '!other'));
+      // Replies.
+      await backend.exec(insertMessageWithSourceSql(backend, 'src_30_1', 2, 1, 2000, 'src', '!peer'));
+      await setReply('src_30_1', 3000000000);
+      await backend.exec(insertMessageWithSourceSql(backend, 'src_30_2', 0, 1, 2000, 'src', '!peer'));
+      await setReply('src_30_2', 600);
+      await backend.exec(insertMessageWithSourceSql(backend, 'src_10_3', 0, 1, 2000, 'src', '!local'));
+      await setReply('src_10_3', 3000000000);
+      await backend.exec(insertMessageWithSourceSql(backend, 'other_30_4', 0, 1, 2000, 'other', '!peer'));
+      await setReply('other_30_4', 3000000000);
+
+      expect(await repo.getUnreadOwnReplyRowsAsync('!local', 10, 1, 'src'))
+        .toEqual([{ id: 'src_30_1', channel: 2 }]);
+
+      await repo.markMessagesAsReadByIds(['src_30_1'], 1);
+      expect(await repo.getUnreadOwnReplyRowsAsync('!local', 10, 1, 'src')).toEqual([]);
     });
   });
 

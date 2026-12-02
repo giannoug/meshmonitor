@@ -41,8 +41,8 @@ export { DistanceDeleteLogRepository } from './distanceDeleteLog.js';
 export { MapPreferencesRepository } from './mapPreferences.js';
 export { UserPreferencesRepository } from './userPreferences.js';
 export { ThemesRepository } from './themes.js';
-export { SolarEstimatesRepository } from './solarEstimates.js';
-export type { SolarEstimate } from './solarEstimates.js';
+export { SolarIrradianceRepository } from './solarIrradiance.js';
+export type { SolarIrradianceRow } from './solarIrradiance.js';
 export { NewsCacheRepository } from './newsCache.js';
 export type { NewsCache, UserNewsStatus } from './newsCache.js';
 export { BackupHistoryRepository } from './backupHistory.js';
@@ -82,6 +82,7 @@ export { PrivacyDocumentsRepository } from './privacyDocuments.js';
 export type { PrivacyDocument, PrivacyDocumentMeta } from './privacyDocuments.js';
 export { SolarNodeOverridesRepository } from './solarNodeOverrides.js';
 export type { SolarNodeOverride } from './solarNodeOverrides.js';
+export { BatteryChemistryOverridesRepository } from './batteryChemistryOverrides.js';
 export { AssetNodesRepository } from './assetNodes.js';
 export type { AssetNode, AssetNodeSettings } from './assetNodes.js';
 export { SourcesRepository } from './sources.js';
@@ -103,10 +104,14 @@ export { AutoFavoriteTargetsRepository } from './autoFavoriteTargets.js';
 export type { AutoFavoriteTargetInput } from './autoFavoriteTargets.js';
 export { SourcePkiKeysRepository } from './sourcePkiKeys.js';
 export type { DbSourcePkiKey } from './sourcePkiKeys.js';
+export { MqttNativeIdentitiesRepository } from './mqttNativeIdentities.js';
+export type { DbMqttNativeIdentity } from './mqttNativeIdentities.js';
 export { MeshCoreObserverKeysRepository } from './meshcoreObserverKeys.js';
 export type { DbMeshCoreObserverKey } from './meshcoreObserverKeys.js';
 export { MeshCoreObserverCredentialsRepository } from './meshcoreObserverCredentials.js';
 export type { DbMeshCoreObserverCredential } from './meshcoreObserverCredentials.js';
+export { ScriptSecretsRepository } from './scriptSecrets.js';
+export type { DbScriptSecret, ScriptSecretMetadataRow } from './scriptSecrets.js';
 export { MeshCoreSourcePkiKeysRepository } from './meshcoreSourcePkiKeys.js';
 export type { DbMeshCoreSourcePkiKey } from './meshcoreSourcePkiKeys.js';
 export { MessageEventsRepository } from './messageEvents.js';
@@ -126,6 +131,8 @@ export { MapMarkersRepository } from './mapMarkers.js';
 export { MeshCoreHopSnrRepository } from './meshcoreHopSnr.js';
 export type { MeshCoreHopSnrRow } from './meshcoreHopSnr.js';
 export { MeshCoreTraceRunsRepository } from './meshcoreTraceRuns.js';
+export { MeshCoreDmPathAttemptsRepository } from './meshcoreDmPathAttempts.js';
+export type { MeshCoreDmPathAttemptRow, MeshCoreDmPathOutcome } from './meshcoreDmPathAttempts.js';
 export type { MeshCoreTraceRunRow, MeshCoreTraceRunStatus, MeshCoreTraceRunOrigin } from './meshcoreTraceRuns.js';
 export { NodeNameHistoryRepository, NODE_NAME_HISTORY_CAP } from './nodeNameHistory.js';
 export type { NodeNameHistoryRow, NodeNameProtocol } from './nodeNameHistory.js';
@@ -155,8 +162,26 @@ export type {
   CoverageRetentionExemptionWindow,
 } from './coverageReceptions.js';
 export { CoverageSurveysRepository } from './coverageSurveys.js';
+export { CoverageImportsRepository, CoverageImportDuplicateError } from './coverageImports.js';
+export type {
+  DbCoverageImport,
+  CreateCoverageImportParams,
+  CompleteCoverageImportParams,
+} from './coverageImports.js';
+export { CoverageWalkaboutRepository } from './coverageWalkabout.js';
+export type {
+  DbWalkaboutSession,
+  DbWalkaboutSessionWithCounts,
+  DbWalkaboutSample,
+  NewWalkaboutSample,
+  DbWalkaboutReception,
+  NewWalkaboutReception,
+  WalkaboutCounts,
+} from './coverageWalkabout.js';
 export { CrossSourceLinksRepository } from './crossSourceLinks.js';
 export type { DbCrossSourceLink, RecordCrossSourceHearingParams } from './crossSourceLinks.js';
+export { DirectRfContactsRepository, directRfDayBucket, DIRECT_RF_DAY_MS } from './directRfContacts.js';
+export type { DirectRfContactDelta, DirectRfContactSummary, DirectRfContactDailyPoint, DirectRfProtocol } from './directRfContacts.js';
 export type {
   DbCoverageSurvey,
   CreateCoverageSurveyParams,

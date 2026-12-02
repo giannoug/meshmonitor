@@ -21,7 +21,14 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNumberInputScope } from '../../components/common/numberInputScopeContext';
-import { buildBridgeConfig, formFromBridgeConfig } from '../../components/MQTT/mqttBridgeConfig';
+import {
+  buildBridgeConfig,
+  formFromBridgeConfig,
+  hasPartialRewrite,
+  rewriteRowsFromConfig,
+  setRewriteConfig,
+  type BridgeRewriteStrings,
+} from '../../components/MQTT/mqttBridgeConfig';
 import {
   EMPTY_HOP_LIMIT_POLICY_FORM,
   formFromHopLimitConfig,
@@ -30,17 +37,37 @@ import {
   type HopLimitPolicyForm,
 } from '../../components/MQTT/hopLimitPolicyForm';
 import { observerErrorMessageKey, observerConfigForSourceSave } from '../../components/MeshCore/observerConfig';
+import {
+  brokerFormFromConfig,
+  brokerFormToConfig,
+  emptyBrokerForm,
+  type BrokerFormState,
+} from '../../components/MeshCore/meshcoreBrokerForm';
 import { MESHCORE_DEFAULT_TCP_PORT } from '../../constants';
 import type { DashboardSource } from '../../hooks/useDashboardData';
 import { hasStoredSecret, type MaskedFieldSource } from '../../pages/DashboardPage.maskedFields';
 import api, { ApiError } from '../../services/api';
 
-export type SourceType = 'meshtastic_tcp' | 'meshcore' | 'meshcore_mqtt' | 'mqtt_broker' | 'mqtt_bridge' | 'reticulum';
+export type SourceType =
+  | 'meshtastic_tcp'
+  | 'meshcore'
+  | 'meshcore_mqtt'
+  | 'meshcore_mqtt_broker'
+  | 'mqtt_broker'
+  | 'mqtt_bridge'
+  | 'reticulum';
 
-export type BridgeRewrite = { downlinkFrom: string; downlinkTo: string; uplinkFrom: string; uplinkTo: string };
+/** #6516: per-bridge rewrite rows edited from the broker modal. */
+export interface BridgeRewriteDraft {
+  downlink: BridgeRewriteStrings[];
+  uplink: BridgeRewriteStrings[];
+}
 
 export interface SourceFormValues {
   formType: SourceType;
+  // Embedded MeshCore MQTT broker (#6197): one state object, saved through
+  // brokerFormToConfig.
+  formMcBroker: BrokerFormState;
   // MeshCore MQTT ingest source (#5040). One broker per source, deliberately:
   // it keeps "which broker did this come from" collapsed to "which source".
   formMcMqttBrokerUrl: string;
@@ -49,6 +76,8 @@ export interface SourceFormValues {
   formMcMqttPassword: string;
   formMcMqttRejectUnauthorized: boolean;
   formMcMqttAutoConnect: boolean;
+  // #6532: the observer that is the owner's node; blank for none.
+  formMcMqttLocalKey: string;
   formName: string;
   formHost: string;
   formPort: string;
@@ -98,13 +127,14 @@ export interface SourceFormValues {
   // Per-bridge topic-rewrite form state, surfaced inside the broker's
   // edit modal so an operator can manage all rewrites for the bridges
   // attached to this broker in one place. Keyed by bridge source id.
-  // Empty strings mean "not configured" and a partial entry (only `from` or
-  // only `to` filled in) is a client-side validation error matching the
-  // server-side `error_rewrite_incomplete` rule.
-  formBrokerBridgeRewrites: Record<string, BridgeRewrite>;
+  // Schema: a list of { from, to } rows per direction (#6516). Blank rows
+  // are dropped on save; a row with only `from` or only `to` is a
+  // client-side validation error matching the server-side
+  // `error_rewrite_incomplete` rule.
+  formBrokerBridgeRewrites: Record<string, BridgeRewriteDraft>;
   // Snapshot at modal-open time so onSaveSource knows which bridges
   // actually changed and skips PUTs for the rest.
-  originalBrokerBridgeRewrites: Record<string, BridgeRewrite>;
+  originalBrokerBridgeRewrites: Record<string, BridgeRewriteDraft>;
   // MQTT bridge (mqtt_bridge) form state. Advanced bridge settings (mode,
   // forwarding, ok_to_mqtt, publish/subscribe filters, geofence, topic
   // rewrites) are NOT edited here — they live on the bridge's Configuration
@@ -131,7 +161,7 @@ export interface SourceFormValues {
 }
 
 /** What today's Add resets. The MeshCore MQTT fields are not in it, as today. */
-const ADD_RESET: Omit<SourceFormValues, 'formMcMqttBrokerUrl' | 'formMcMqttRegion' | 'formMcMqttUsername' | 'formMcMqttPassword' | 'formMcMqttRejectUnauthorized' | 'formMcMqttAutoConnect'> = {
+const ADD_RESET: Omit<SourceFormValues, 'formMcBroker' | 'formMcMqttBrokerUrl' | 'formMcMqttRegion' | 'formMcMqttUsername' | 'formMcMqttPassword' | 'formMcMqttRejectUnauthorized' | 'formMcMqttAutoConnect' | 'formMcMqttLocalKey'> = {
   formType: 'meshtastic_tcp',
   formName: '',
   formHost: '',
@@ -142,7 +172,7 @@ const ADD_RESET: Omit<SourceFormValues, 'formMcMqttBrokerUrl' | 'formMcMqttRegio
   formVnAllowPkiExport: false,
   formVnAllowPkiImport: false,
   formObserverStored: undefined,
-  formHeartbeat: '30',
+  formHeartbeat: '60',
   formHeartbeatTouched: false,
   formAutoConnect: true,
   formPassiveMode: false,
@@ -177,12 +207,14 @@ const ADD_RESET: Omit<SourceFormValues, 'formMcMqttBrokerUrl' | 'formMcMqttRegio
 
 const INITIAL: SourceFormValues = {
   ...ADD_RESET,
+  formMcBroker: emptyBrokerForm(),
   formMcMqttBrokerUrl: '',
   formMcMqttRegion: '',
   formMcMqttUsername: '',
   formMcMqttPassword: '',
   formMcMqttRejectUnauthorized: true,
   formMcMqttAutoConnect: true,
+  formMcMqttLocalKey: '',
 };
 
 type Setters = { [K in keyof SourceFormValues as `set${Capitalize<K>}`]: Dispatch<SetStateAction<SourceFormValues[K]>> };
@@ -279,7 +311,9 @@ function buildSourceBody(v: SourceFormValues, editingSourceId: string | null, so
     // probes the native backend; a Repeater probes the serial CLI (#5563).
     const mcHeartbeat = parseInt(v.formHeartbeat, 10);
     if (isNaN(mcHeartbeat) || mcHeartbeat < 0 || mcHeartbeat > 3600) return { error: t('source.form.error_heartbeat_range') };
-    if (mcHeartbeat > 0) cfg.heartbeatIntervalSeconds = mcHeartbeat;
+    // A Companion saves an explicit 0 so a deliberate "off" stays distinct from
+    // an unset field; a Repeater keeps omitting it (its probe is opt-in).
+    if (mcHeartbeat > 0 || v.formMcDeviceType !== 'repeater') cfg.heartbeatIntervalSeconds = mcHeartbeat;
 
     // Virtual Node server (opt-in): expose this MeshCore node to the MeshCore
     // mobile app over WiFi/TCP (#3535). Shares the formVn* state with the
@@ -303,6 +337,11 @@ function buildSourceBody(v: SourceFormValues, editingSourceId: string | null, so
     // does not drop it (the server stores the config it is sent).
     const observer = observerConfigForSourceSave(v.formObserverStored, v.formMcDeviceType === 'repeater');
     if (observer) cfg.observer = observer;
+  } else if (v.formType === 'meshcore_mqtt_broker') {
+    const editingSource = editingSourceId ? sources.find((s) => s.id === editingSourceId) : undefined;
+    const built = brokerFormToConfig(v.formMcBroker, hasStoredSecret(editingSource, 'auth.password'));
+    if (!built.ok) return { error: t(built.errorKey, built.fallback) };
+    cfg = built.config;
   } else if (v.formType === 'meshcore_mqtt') {
     // Mirrors the server-side validation in sourceRoutes.ts: both fields are
     // structural. The subscribe topic is built from the region, so a source
@@ -317,6 +356,11 @@ function buildSourceBody(v: SourceFormValues, editingSourceId: string | null, so
       rejectUnauthorized: v.formMcMqttRejectUnauthorized,
       autoConnect: v.formMcMqttAutoConnect,
     };
+    const localKey = v.formMcMqttLocalKey.trim().toUpperCase();
+    if (localKey && !/^[0-9A-F]{64}$/.test(localKey)) {
+      return { error: t('source.form.mcb_error_local_key', 'My node must be a 64-character hex public key') };
+    }
+    if (localKey) cfg.localObserverKey = localKey;
     const mcUser = v.formMcMqttUsername.trim();
     if (mcUser) cfg.username = mcUser;
     if (v.formMcMqttPassword) cfg.password = v.formMcMqttPassword;
@@ -401,6 +445,13 @@ function buildSourceBody(v: SourceFormValues, editingSourceId: string | null, so
 function editValues(source: DashboardSource, sources: DashboardSource[]): Partial<SourceFormValues> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #6365 moved verbatim: today's untyped config blob
   const cfg = source.config as Record<string, any> | undefined;
+  if (source.type === 'meshcore_mqtt_broker') {
+    return {
+      formType: 'meshcore_mqtt_broker',
+      formName: source.name,
+      formMcBroker: brokerFormFromConfig(cfg),
+    };
+  }
   if (source.type === 'meshcore_mqtt') {
     return {
       formType: 'meshcore_mqtt',
@@ -413,6 +464,7 @@ function editValues(source: DashboardSource, sources: DashboardSource[]): Partia
       formMcMqttPassword: '',
       formMcMqttRejectUnauthorized: cfg?.rejectUnauthorized !== false,
       formMcMqttAutoConnect: cfg?.autoConnect !== false,
+      formMcMqttLocalKey: cfg?.localObserverKey ?? '',
     };
   }
   if (source.type === 'reticulum') {
@@ -439,14 +491,12 @@ function editValues(source: DashboardSource, sources: DashboardSource[]): Partia
     const attached = sources.filter(
       (s) => s.type === 'mqtt_bridge' && (s.config as any)?.brokerSourceId === source.id, // eslint-disable-line @typescript-eslint/no-explicit-any -- #6365 moved verbatim
     );
-    const rewrites: Record<string, BridgeRewrite> = {};
+    const rewrites: Record<string, BridgeRewriteDraft> = {};
     for (const b of attached) {
       const bcfg = b.config as any; // eslint-disable-line @typescript-eslint/no-explicit-any -- #6365 moved verbatim
       rewrites[b.id] = {
-        downlinkFrom: bcfg?.downlinkTopicRewrite?.from ?? '',
-        downlinkTo: bcfg?.downlinkTopicRewrite?.to ?? '',
-        uplinkFrom: bcfg?.uplinkTopicRewrite?.from ?? '',
-        uplinkTo: bcfg?.uplinkTopicRewrite?.to ?? '',
+        downlink: rewriteRowsFromConfig(bcfg?.downlinkTopicRewrite),
+        uplink: rewriteRowsFromConfig(bcfg?.uplinkTopicRewrite),
       };
     }
     return {
@@ -658,7 +708,7 @@ export function useSourceForm(sources: DashboardSource[], editId?: string | null
 
   const startAdd = () => {
     setEditingSourceId(null);
-    patch(ADD_RESET);
+    patch({ ...ADD_RESET, formMcBroker: emptyBrokerForm() });
     setFormError('');
   };
 
@@ -716,24 +766,12 @@ export function useSourceForm(sources: DashboardSource[], editId?: string | null
         const bridgeErrors: string[] = [];
         for (const [bridgeId, rewrites] of Object.entries(values.formBrokerBridgeRewrites)) {
           const before = values.originalBrokerBridgeRewrites[bridgeId];
-          const unchanged =
-            before &&
-            before.downlinkFrom === rewrites.downlinkFrom &&
-            before.downlinkTo === rewrites.downlinkTo &&
-            before.uplinkFrom === rewrites.uplinkFrom &&
-            before.uplinkTo === rewrites.uplinkTo;
+          const unchanged = before && JSON.stringify(before) === JSON.stringify(rewrites);
           if (unchanged) continue;
 
           // Client-side mirror of the server's `error_rewrite_incomplete`
-          // rule — both From and To are required for a direction, or
-          // both must be empty.
-          const dlPartial =
-            (rewrites.downlinkFrom && !rewrites.downlinkTo) ||
-            (!rewrites.downlinkFrom && rewrites.downlinkTo);
-          const ulPartial =
-            (rewrites.uplinkFrom && !rewrites.uplinkTo) ||
-            (!rewrites.uplinkFrom && rewrites.uplinkTo);
-          if (dlPartial || ulPartial) {
+          // rule — every row needs both From and To, or neither.
+          if (hasPartialRewrite(rewrites.downlink) || hasPartialRewrite(rewrites.uplink)) {
             const bridge = sources.find((s) => s.id === bridgeId);
             bridgeErrors.push(
               `${bridge?.name ?? bridgeId}: ${t(
@@ -747,22 +785,8 @@ export function useSourceForm(sources: DashboardSource[], editId?: string | null
           const bridge = sources.find((s) => s.id === bridgeId);
           if (!bridge) continue;
           const bridgeConfig: Record<string, any> = { ...(bridge.config as any) }; // eslint-disable-line @typescript-eslint/no-explicit-any -- #6365 moved verbatim
-          if (rewrites.downlinkFrom && rewrites.downlinkTo) {
-            bridgeConfig.downlinkTopicRewrite = {
-              from: rewrites.downlinkFrom,
-              to: rewrites.downlinkTo,
-            };
-          } else {
-            delete bridgeConfig.downlinkTopicRewrite;
-          }
-          if (rewrites.uplinkFrom && rewrites.uplinkTo) {
-            bridgeConfig.uplinkTopicRewrite = {
-              from: rewrites.uplinkFrom,
-              to: rewrites.uplinkTo,
-            };
-          } else {
-            delete bridgeConfig.uplinkTopicRewrite;
-          }
+          setRewriteConfig(bridgeConfig, 'downlinkTopicRewrite', rewrites.downlink);
+          setRewriteConfig(bridgeConfig, 'uplinkTopicRewrite', rewrites.uplink);
           try {
             await api.put(`/api/sources/${bridgeId}`, {
               name: bridge.name,

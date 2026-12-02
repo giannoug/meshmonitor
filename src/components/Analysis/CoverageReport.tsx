@@ -31,6 +31,10 @@ import { CoverageSummaryPanel } from './CoverageSummaryPanel';
 import { CoverageDistanceChart } from './CoverageDistanceChart';
 import { CoverageExportButtons } from './CoverageExportButtons';
 import { CoverageSurveyBar } from './CoverageSurveyBar';
+import { CoverageImportButton } from './CoverageImportButton';
+import { CoverageImportsPanel } from './CoverageImportsPanel';
+import { CoverageImportedChip } from './CoverageImportedChip';
+import { CoverageWalkaboutPanel, WalkaboutViewButton } from './CoverageWalkabout';
 import { CoverageCrossSourceSummary } from './CoverageCrossSourceSummary';
 import { CoverageSetupGuidance } from './CoverageSetupGuidance';
 import SearchableSelect from '../common/SearchableSelect';
@@ -77,8 +81,10 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
     setCrossSourceOnly,
     metric,
     setMetric,
+    reportView,
     view,
     setView,
+    isWalkabout,
     cellSize,
     setCellSize,
     handleRefresh,
@@ -102,6 +108,12 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
     retentionDays,
     noReceiversSelected,
     receptionsQuery,
+    receiverQuery,
+    imported,
+    setImported,
+    selectedImportId,
+    handleShowImport,
+    handleImportDeleted,
     receptionsEnabled,
     fitKey,
     gridCells,
@@ -188,6 +200,7 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
             />
           </label>
 
+          {!isWalkabout && (
           <label className="reports-controls__field">
             <span>{t('analysis.coverage.hops', 'Hops')}</span>
             <select
@@ -202,8 +215,9 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
               ))}
             </select>
           </label>
+          )}
 
-          {hops !== '' && (
+          {!isWalkabout && hops !== '' && (
             <label className="reports-controls__field">
               <input
                 type="checkbox"
@@ -214,7 +228,7 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
             </label>
           )}
 
-          {hasOwnSourceSenders && (
+          {!isWalkabout && hasOwnSourceSenders && (
             <label
               className="reports-controls__field"
               title={t(
@@ -231,6 +245,7 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
             </label>
           )}
 
+          {!isWalkabout && (
           <label className="reports-controls__field">
             <span>{t('analysis.coverage.metric', 'Colour by')}</span>
             <select value={metric} onChange={(e) => setMetric(e.target.value as CoverageMetric)}>
@@ -238,30 +253,32 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
               <option value="rssi">{t('analysis.coverage.metric_rssi', 'RSSI')}</option>
             </select>
           </label>
+          )}
 
           <div className="reports-controls__field">
             <span>{t('analysis.coverage.view', 'View')}</span>
             <div className={styles.viewToggle}>
               <button
                 type="button"
-                className={`reports-btn reports-btn--ghost${view === 'dots' ? ` ${styles.activePreset}` : ''}`}
-                aria-pressed={view === 'dots'}
+                className={`reports-btn reports-btn--ghost${reportView === 'dots' ? ` ${styles.activePreset}` : ''}`}
+                aria-pressed={reportView === 'dots'}
                 onClick={() => setView('dots')}
               >
                 {t('analysis.coverage.view_dots', 'Dots')}
               </button>
               <button
                 type="button"
-                className={`reports-btn reports-btn--ghost${view === 'grid' ? ` ${styles.activePreset}` : ''}`}
-                aria-pressed={view === 'grid'}
+                className={`reports-btn reports-btn--ghost${reportView === 'grid' ? ` ${styles.activePreset}` : ''}`}
+                aria-pressed={reportView === 'grid'}
                 onClick={() => setView('grid')}
               >
                 {t('analysis.coverage.view_grid', 'Grid')}
               </button>
+              <WalkaboutViewButton active={isWalkabout} onClick={() => setView('walkabout')} />
             </div>
           </div>
 
-          {view === 'grid' && (
+          {reportView === 'grid' && (
             <label className="reports-controls__field">
               <span>{t('analysis.coverage.cell_size', 'Cell size')}</span>
               <select
@@ -277,20 +294,27 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
             </label>
           )}
 
+          {!isWalkabout && <CoverageImportedChip value={imported} onChange={setImported} />}
+
           <button type="button" className="reports-btn" onClick={handleRefresh} disabled={isLoading}>
             <UiIcon name="refresh" size={14} />
             {t('analysis.coverage.refresh', 'Refresh')}
           </button>
 
-          <CoverageExportButtons
-            items={items}
-            gaps={gapResult?.gaps ?? []}
-            ctx={exportCtx}
-            senderId={senderId || null}
-            sinceMs={sinceMs}
-            untilMs={untilMs}
-            disabled={items.length === 0}
-          />
+          {!isWalkabout && (
+            <CoverageExportButtons
+              items={items}
+              gaps={gapResult?.gaps ?? []}
+              ctx={exportCtx}
+              senderId={senderId || null}
+              sinceMs={sinceMs}
+              untilMs={untilMs}
+              disabled={items.length === 0}
+            />
+          )}
+          {!isWalkabout && <CoverageImportButton
+              defaultSourceId={receiverQuery.sources?.length === 1 ? receiverQuery.sources[0] : undefined}
+            />}
         </div>
 
         <CoverageSurveyBar
@@ -303,14 +327,22 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
           onSelectSurvey={handleSelectSurvey}
         />
 
-        <CoverageReceiverFilter
-          receivers={receivers}
-          deselected={deselectedReceiverIds}
-          onChange={setDeselectedReceiverIds}
-          mqttSources={mqttSources}
+        <CoverageImportsPanel
+          selectedImportId={selectedImportId}
+          onShow={handleShowImport}
+          onDeleted={handleImportDeleted}
         />
 
-        {hasMqttReceivers && (
+        {!isWalkabout && (
+          <CoverageReceiverFilter
+            receivers={receivers}
+            deselected={deselectedReceiverIds}
+            onChange={setDeselectedReceiverIds}
+            mqttSources={mqttSources}
+          />
+        )}
+
+        {!isWalkabout && hasMqttReceivers && (
           <div className={styles.mqttNote}>
             {t(
               'analysis.coverage.mqtt_note',
@@ -332,13 +364,13 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
         </div>
       )}
 
-      {noReceiversSelected && (
+      {!isWalkabout && noReceiversSelected && (
         <div className="reports-banner reports-banner--error">
           {t('analysis.coverage.no_receivers_selected', 'Select at least one receiver.')}
         </div>
       )}
 
-      {receptionsQuery.data?.truncated && (
+      {!isWalkabout && receptionsQuery.data?.truncated && (
         <div className="reports-banner reports-banner--warning">
           {t(
             'analysis.coverage.truncated',
@@ -348,7 +380,7 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
         </div>
       )}
 
-      {isEmpty && (
+      {!isWalkabout && isEmpty && (
         <div className="reports-banner reports-banner--empty">
           <div>
             {t(
@@ -369,6 +401,15 @@ export const CoverageReport: React.FC<CoverageReportProps> = ({ initialLink }) =
             )}
           </div>
         </div>
+      )}
+
+      {isWalkabout && !rangeInvalid && (
+        <CoverageWalkaboutPanel
+          sinceMs={sinceMs}
+          untilMs={untilMs}
+          senderId={senderId}
+          rangeKey={preset === 'custom' ? `custom:${customFrom}:${customTo}` : preset}
+        />
       )}
 
       {receptionsEnabled && !isLoading && !isEmpty && items.length > 0 && (

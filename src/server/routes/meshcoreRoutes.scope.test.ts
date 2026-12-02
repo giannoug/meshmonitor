@@ -74,6 +74,7 @@ const { default: traceRoutes } = await import('./meshcoreTraceRoutes.js');
 const { default: hopCandidatesRoutes } = await import('./meshcoreHopCandidatesRoutes.js');
 const { default: estimatedPositionRoutes } = await import('./meshcoreEstimatedPositionRoutes.js');
 const { perSourceCliHistoryRouter } = await import('./meshcoreCliHistoryRoutes.js');
+const { default: positionOverrideRoutes } = await import('./meshcorePositionOverrideRoutes.js');
 
 /**
  * A MeshCore manager that serves marked reads and records everything else.
@@ -408,6 +409,7 @@ describe('MeshCore routes: per-source grants (#5666 / #5667 / #5668)', () => {
       { method: 'post', path: `/nodes/${KEY_NODE}/neighbours/poll` },
       { method: 'post', path: `/nodes/${KEY_NODE}/neighbours/fetch`, body: { requestId: 'r1' } },
       { method: 'post', path: `/nodes/${KEY_NODE}/telemetry/poll`, body: { type: 'status' } },
+      { method: 'post', path: `/nodes/${KEY_NODE}/telemetry/query` },
       { method: 'get', path: `/contacts/${KEY_NODE}/neighbours` },
       { method: 'post', path: `/contacts/${KEY_NODE}/ping` },
       { method: 'post', path: '/advert', body: { mode: 'zero_hop' } },
@@ -535,14 +537,21 @@ const CLASSIFIED: Record<string, Record<string, Kind>> = {
     'POST /contacts/:publicKey/trace-path': 'write',
     'POST /contacts/:publicKey/ping': 'write',
     'PUT /contacts/:publicKey/out-path': 'write',
+    // #6634: a path suggestion, gated like the out-path write that applies it.
+    'GET /contacts/:publicKey/suggested-path': 'write',
     'POST /contacts/:publicKey/share': 'write',
     'DELETE /contacts/:publicKey': 'write',
     'POST /contacts/:publicKey/add-to-device': 'write',
     'GET /contacts/:publicKey/export': 'read-signed-in',
+    // #6370: import a MeshCore One contact-share token into the companion.
+    'POST /contacts/import-token': 'write',
     'POST /contacts/import': 'write',
     'GET /contacts/:publicKey/neighbours': 'read-signed-in',
+    // #6493: position/ETA of the caller's own queued manual TX request.
+    'GET /tx-queue/:requestId': 'owner',
     'GET /nodes/:publicKey/telemetry-config': 'read',
     'POST /nodes/:publicKey/telemetry/poll': 'read-signed-in',
+    'POST /nodes/:publicKey/telemetry/query': 'read-signed-in',
     'PATCH /nodes/:publicKey/telemetry-config': 'write',
     'GET /nodes/:publicKey/neighbours-config': 'read',
     'POST /nodes/:publicKey/neighbours/poll': 'read-signed-in',
@@ -556,9 +565,6 @@ const CLASSIFIED: Record<string, Record<string, Kind>> = {
     'POST /nodes/:publicKey/favorite': 'write',
     // #5867: configuration:write; covered by meshcoreRemoteCliRoutes.test.ts.
     'POST /nodes/:publicKey/remote-cli': 'write',
-    'GET /nodes/:publicKey/position-override': 'read',
-    'POST /nodes/:publicKey/position-override': 'write',
-    'DELETE /nodes/:publicKey/position-override': 'write',
     'POST /neighbors/request': 'read-signed-in',
     'GET /neighbors': 'read',
   },
@@ -601,6 +607,8 @@ const CLASSIFIED: Record<string, Record<string, Kind>> = {
     'POST /channels/reorder': 'write',
   },
   messaging: {
+    // requireAuth() only; the handler passes on messages:write, automation:write or configuration:read (#6341 P4).
+    'GET /sender-names': 'handler-scoped',
     'GET /messages': 'read',
     'GET /messages/channel/:idx': 'channel-read',
     'GET /messages/channel-counts': 'listed',
@@ -623,6 +631,8 @@ const CLASSIFIED: Record<string, Record<string, Kind>> = {
     'POST /rooms/post': 'write',
     'GET /rooms/sync-config': 'read',
     'PATCH /rooms/sync-config': 'write',
+    // #6579: clear a room's stored posts + reset the radio's sync point.
+    'POST /rooms/clear-posts': 'write',
   },
   admin: {
     'POST /admin/login': 'admin',
@@ -637,6 +647,8 @@ const CLASSIFIED: Record<string, Record<string, Kind>> = {
     // #5785 remembered admin session: status (DB only) and Log out.
     'GET /admin/session/:publicKey': 'admin',
     'DELETE /admin/session/:publicKey': 'admin',
+    // #4943 Phase 2: newest MeshCore release for the Firmware update section (cache only).
+    'GET /admin/firmware/latest': 'admin',
   },
   automation: {
     'GET /automation/pathfinding': 'read',
@@ -721,6 +733,12 @@ const CLASSIFIED: Record<string, Record<string, Kind>> = {
   cliHistory: {
     'GET /cli-history': 'handler-scoped',
   },
+  // #5842, moved to the data side for ingest sources in #6531.
+  positionOverride: {
+    'GET /nodes/:publicKey/position-override': 'read',
+    'POST /nodes/:publicKey/position-override': 'write',
+    'DELETE /nodes/:publicKey/position-override': 'write',
+  },
 };
 
 /**
@@ -733,6 +751,7 @@ const SIGNED_IN_READS: Record<string, 'transmits' | 'credentials' | 'device-comm
   'contacts GET /contacts/:publicKey/export': 'device-command',
   'contacts GET /contacts/:publicKey/neighbours': 'transmits',
   'contacts POST /nodes/:publicKey/telemetry/poll': 'transmits',
+  'contacts POST /nodes/:publicKey/telemetry/query': 'transmits',
   'contacts POST /nodes/:publicKey/neighbours/poll': 'transmits',
   'contacts POST /nodes/:publicKey/neighbours/fetch': 'transmits',
   'contacts POST /neighbors/request': 'transmits',
@@ -755,6 +774,7 @@ describe('guard: every MeshCore route is classified', () => {
     hopCandidates: hopCandidatesRoutes,
     estimatedPositions: estimatedPositionRoutes,
     cliHistory: perSourceCliHistoryRouter,
+    positionOverride: positionOverrideRoutes,
   };
   const key = (r: RegisteredRoute): string => `${r.method.toUpperCase()} ${r.path}`;
 
@@ -814,6 +834,7 @@ describe('guard: every MeshCore route is classified', () => {
       'admin GET /admin/login-progress/:requestId',
       'admin POST /admin/login-cancel',
       'contacts GET /nodes/:publicKey/neighbours/fetch/:requestId',
+      'contacts GET /tx-queue/:requestId',
       'contacts POST /nodes/:publicKey/neighbours/fetch/:requestId/cancel',
     ]);
   });

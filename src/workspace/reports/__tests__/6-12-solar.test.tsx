@@ -47,8 +47,8 @@ describe('6-12-solar', () => {
   it('the forecast days are tiles, not today’s five-column table', async () => {
     renderReports(ROUTE, { phone: true });
     await runAndOpenGlyfada();
-    expect(screen.queryByText('Historical Wh')).toBeNull();
-    expect(screen.getByText('17 Wh').parentElement).toHaveTextContent('Low');
+    expect(screen.queryByText('Average Wh/m²')).toBeNull();
+    expect(screen.getByText('17 Wh/m²').parentElement).toHaveTextContent('Low');
   });
 
   it('the manual classification opens in a sheet', async () => {

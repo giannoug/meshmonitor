@@ -16,14 +16,17 @@ import {
   parseAutomationEnabledFlag,
   STEP_OUTPUT_MAX_BYTES,
   stepOutputNameOf,
+  AI_SUMMARY_DEFAULT_LOOKBACK_HOURS,
 } from '../../../types/automation.js';
 import { parseHopLimitOverride } from '../../../utils/hopLimitOverride.js';
-import { type EngineEvalContext, interpolateAsync, resolveOperand, capStepOutput } from './engineContext.js';
+import { type EngineEvalContext, type AirtimeGateVerdict, interpolateAsync, resolveOperand, capStepOutput } from './engineContext.js';
+import { logger } from '../../../utils/logger.js';
 import { isTxDisabledError } from '../../errors/txDisabledError.js';
 import { hopCountEmoji } from '../../../utils/hopEmoji.js';
 import { tokenizeArgv } from '../../utils/argvTokenizer.js';
 import { type MeshCoreAdvertMode, LEGACY_MESHCORE_ADVERT_MODE, resolveMeshCoreAdvertMode } from '../../../types/meshcoreAdvert.js';
 import { parseTracePathEntry, type TracePathEntry } from '../../../types/tracePathSchedule.js';
+import type { SummarizeRequest, SummarizeResult, SummaryTarget } from '../aiSummaryService.js';
 
 export type NodeManageOp = 'favorite' | 'unfavorite' | 'ignore' | 'unignore' | 'delete';
 
@@ -44,6 +47,8 @@ export interface ActionDeps {
     scopeOverride?: string | null;
     /** Split a long message into up to 3 marked parts instead of cutting it (MeshCore #6316, Meshtastic #6330). */
     splitLongMessages?: boolean;
+    /** MeshCore channel sends only (#6341 P4): send under this name when the source allows it. Ignored elsewhere. */
+    senderName?: string;
     /**
      * App-level DM resend cap (#4340 Phase 3), 1–3. Absent = one direct send —
      * today's behaviour for every existing automation. Honoured ONLY for a
@@ -116,6 +121,14 @@ export interface ActionDeps {
   runScript(a: { scriptPath: string; scriptArgs?: string[]; env: Record<string, string>; timeoutMs?: number }):
     Promise<{ success: boolean; returnValue?: unknown; stdout: string; error?: string }>;
   /**
+   * Summarize channel messages with the configured AI endpoint (#6566). Sends
+   * nothing over the mesh. Returns `skipped` without calling the endpoint
+   * when there are fewer than `minMessages` messages.
+   */
+  summarizeChannels(a: SummarizeRequest): Promise<SummarizeResult>;
+  /** When this automation last completed a run (epoch ms), or null. For the "since last run" window. */
+  lastCompletedRunAt?(automationId: string): Promise<number | null>;
+  /**
    * Upsert and (maybe) send an automation-owned Meshtastic waypoint (#5482).
    * The dep enforces the 30-minute per-waypoint floor from the persisted
    * `lastBroadcastAt` and `onlyWhenChanged`, returning a skip result for
@@ -185,6 +198,10 @@ export interface SetAutomationEnabledResult {
  */
 export function actionStepDetail(node: AutomationNode, value: unknown): Record<string, unknown> | undefined {
   if (value == null || typeof value !== 'object') return undefined;
+  // Airtime cutoff: say what was held back and why. Whitelisted fields only —
+  // a dry-run skip carries the rendered text, which must not reach the run log.
+  const airtime = airtimeStepDetail(value);
+  if (airtime) return airtime;
   const v = value as Record<string, unknown>;
   // #5636: an empty send that was held back, with why.
   if (v.emptySend === true && typeof v.reason === 'string') return { skipped: true, reason: v.reason };
@@ -194,11 +211,48 @@ export function actionStepDetail(node: AutomationNode, value: unknown): Record<s
       ? { reason: `output "${String(v.outputName)}" was cut to ${STEP_OUTPUT_MAX_BYTES / 1024} KiB for this run` }
       : undefined;
   }
+  // #6566: counts only, never the summary text.
+  if (node.type === 'action.aiSummarize') {
+    if (v.skipped === true) return { skipped: true, messageCount: v.messageCount };
+    return {
+      messageCount: v.messageCount,
+      ...(v.model ? { model: v.model } : {}),
+      ...(v.droppedForLength ? { droppedForLength: v.droppedForLength } : {}),
+    };
+  }
   if (node.type === 'action.setSourceForwardingEnabled') {
     return { sourceId: v.sourceId, sourceName: v.sourceName, mode: v.mode, enabled: v.enabled, previous: v.previous };
   }
   if (node.type !== 'action.setAutomationEnabled') return undefined;
   return { automationId: v.automationId, name: v.name, mode: v.mode, enabled: v.enabled, previous: v.previous };
+}
+
+/**
+ * Run-log detail for an airtime-cutoff skip: one skip, an all-skipped array
+ * (`sourceIds` lists every held-back source), or a partial array where some
+ * targets sent (`partial: true`, `airtimeSkipped` lists the held-back ones).
+ * Undefined when the cutoff played no part.
+ */
+function airtimeStepDetail(value: unknown): Record<string, unknown> | undefined {
+  const pick = (k: AirtimeSkip) => ({
+    skipped: true, airtimeCutoff: true, sourceId: k.sourceId,
+    channelUtilization: k.channelUtilization, threshold: k.threshold, reason: k.reason,
+  });
+  if (!Array.isArray(value)) return isAirtimeSkip(value) ? pick(value) : undefined;
+  const skips = value.filter(isAirtimeSkip);
+  if (skips.length === 0) return undefined;
+  const sids = [...new Set(skips.map((k) => k.sourceId))];
+  if (skips.length === value.length) {
+    return sids.length === 1 && skips.length === 1
+      ? pick(skips[0])
+      : { skipped: true, airtimeCutoff: true, sourceIds: sids, reason: `airtime cutoff held back every send (${sids.join(', ')}): ${skips[0].reason}` };
+  }
+  return {
+    partial: true,
+    airtimeCutoff: true,
+    airtimeSkipped: sids,
+    reason: `partly sent: the airtime cutoff held back ${skips.length} of ${value.length} sends (${sids.join(', ')})`,
+  };
 }
 
 /**
@@ -300,6 +354,95 @@ async function pushOrSkipTxDisabled<T>(results: unknown[], fn: () => Promise<T>)
   }
 }
 
+/** What an action records when the airtime cutoff held its send back. */
+export interface AirtimeSkip {
+  skipped: true;
+  airtimeCutoff: true;
+  sourceId: string;
+  channelUtilization: number | null;
+  threshold: number;
+  reason: string;
+  /** Dry run only: the text that would have been sent, for the Test panel. */
+  text?: string;
+}
+
+/** True for a result the airtime cutoff produced. The one test every caller shares. */
+export function isAirtimeSkip(v: unknown): v is AirtimeSkip {
+  return v != null && typeof v === 'object' && (v as { airtimeCutoff?: unknown }).airtimeCutoff === true
+    && (v as { skipped?: unknown }).skipped === true;
+}
+
+/**
+ * True when an action's result is airtime skips only: one skip, or an array
+ * of results that are all skips. A mixed array (some sent, some skipped)
+ * is not, so the rule's cooldown keeps its stamp.
+ */
+export function isAllAirtimeSkipped(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0 && v.every(isAirtimeSkip);
+  return isAirtimeSkip(v);
+}
+
+function pct(n: number | null): string {
+  return n == null ? '?' : String(Math.round(n * 10) / 10);
+}
+
+/**
+ * Ask the source's airtime cutoff whether this send may go. Returns the skip
+ * to record, or null to send. Fails open: no provider hook, a null verdict
+ * (MeshCore / Reticulum / MQTT / not connected) or a throw all send.
+ *
+ * A manual "Run now" ignores the cutoff — the user asked for this send — but
+ * still asks, so the run log can say the cutoff was bypassed.
+ */
+async function airtimeGate(ctx: EngineEvalContext, sid: string | null): Promise<AirtimeSkip | null> {
+  if (!sid || !ctx.data.getAirtimeGate) return null;
+  let verdict: AirtimeGateVerdict | null;
+  try {
+    verdict = await ctx.data.getAirtimeGate(sid);
+  } catch {
+    return null;
+  }
+  if (!verdict || !verdict.gated) return null;
+  const figures = `channel utilization ${pct(verdict.channelUtilization)}% is over the ${pct(verdict.threshold)}% cutoff`;
+  if (ctx.manual) {
+    const bypassed = ctx.airtimeBypassed ?? (ctx.airtimeBypassed = []);
+    if (!bypassed.some((b) => b.sourceId === sid)) {
+      bypassed.push({ sourceId: sid, channelUtilization: verdict.channelUtilization, threshold: verdict.threshold });
+    }
+    logger.info(`[AutomationEngine] Run now ignored the airtime cutoff on ${sid}: ${figures}`);
+    return null;
+  }
+  return {
+    skipped: true,
+    airtimeCutoff: true,
+    sourceId: sid,
+    channelUtilization: verdict.channelUtilization,
+    threshold: verdict.threshold,
+    reason: `airtime cutoff: ${figures}, so nothing was sent`,
+  };
+}
+
+/**
+ * {@link pushOrSkipTxDisabled} behind the airtime cutoff: when the source is
+ * over its cutoff the dep is never called and an {@link AirtimeSkip} is
+ * recorded instead. Checked per target, so one busy source does not hold
+ * back a quiet one. `extra` rides on the skip (the dry run's rendered text).
+ */
+async function pushOrSkipMesh<T>(
+  results: unknown[],
+  ctx: EngineEvalContext,
+  sid: string | null,
+  fn: () => Promise<T>,
+  extra?: { text?: string },
+): Promise<void> {
+  const skip = await airtimeGate(ctx, sid);
+  if (skip) {
+    results.push(ctx.dryRun && extra?.text != null ? { ...skip, text: extra.text } : skip);
+    return;
+  }
+  await pushOrSkipTxDisabled(results, fn);
+}
+
 /**
  * Result of a send held back by the empty-send rule (#5636): nothing reached
  * the deps. Same `{ skipped, reason }` shape as the MeshCore / TX-disabled
@@ -334,6 +477,81 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
         await sleep(seconds * 1000);
       }
       return { delayedSeconds: seconds };
+    }
+
+    case 'action.aiSummarize': {
+      // #6566. Resolve the selected unified channels to local slots per
+      // source, the same way action.sendMessage does. Reticulum has no
+      // channels; MQTT and other sources are read as Meshtastic.
+      const sourceIds = Array.isArray(p.sourceIds) ? (p.sourceIds as unknown[]).map(String).filter(Boolean) : [];
+      const channelSel = Array.isArray(p.channels)
+        ? (p.channels as Array<Record<string, unknown>>).map((c) => ({ name: String(c?.name ?? ''), protocol: String(c?.protocol ?? '') }))
+        : [];
+      if (sourceIds.length === 0 || channelSel.length === 0) throw new Error('action.aiSummarize: pick at least one source and one channel');
+      const targets: SummaryTarget[] = [];
+      for (const sid of sourceIds) {
+        const proto = (await ctx.data.getSourceProtocol?.(sid)) ?? null;
+        if (proto === 'reticulum') continue;
+        const protocol = proto === 'meshcore' ? 'meshcore' : 'meshtastic';
+        const srcChannels = (await ctx.data.getChannels?.(sid)) ?? [];
+        for (const sel of channelSel) {
+          if (sel.protocol && proto && sel.protocol !== proto) continue;
+          const match = srcChannels.find((c) => c.name.toLowerCase() === sel.name.toLowerCase() && c.role !== 0);
+          if (match) targets.push({ sourceId: sid, protocol, channel: match.id, channelName: match.name });
+        }
+      }
+      if (targets.length === 0) throw new Error('action.aiSummarize: none of the selected channels exist on the selected source(s)');
+
+      const hoursRaw = Number(p.lookbackHours);
+      const hours = Number.isFinite(hoursRaw) && hoursRaw > 0 ? hoursRaw : AI_SUMMARY_DEFAULT_LOOKBACK_HOURS;
+      let sinceMs = ctx.now - hours * 3_600_000;
+      if (p.window === 'sinceLastRun' && ctx.automationId && deps.lastCompletedRunAt) {
+        // The last completed run, else the lookback. A skipped run writes no
+        // run-log row, so its messages carry over to the next one.
+        const last = await deps.lastCompletedRunAt(ctx.automationId);
+        if (last != null && last < ctx.now) sinceMs = last;
+      }
+      const minRaw = Number(p.minMessages);
+      const maxLenRaw = Number(p.maxLength);
+      const maxInRaw = Number(p.maxInputChars);
+      const outputName = stepOutputNameOf(node);
+      const prompt = typeof p.prompt === 'string' && p.prompt.trim() ? await interpolateAsync(p.prompt, ctx) : undefined;
+
+      let result: SummarizeResult;
+      try {
+        result = await deps.summarizeChannels({
+          targets,
+          sinceMs,
+          excludeAutomated: p.excludeAutomated !== false,
+          minMessages: Number.isFinite(minRaw) && minRaw > 0 ? Math.floor(minRaw) : 1,
+          ...(prompt ? { prompt } : {}),
+          ...(Number.isFinite(maxLenRaw) && maxLenRaw > 0 ? { maxLength: Math.floor(maxLenRaw) } : {}),
+          ...(Number.isFinite(maxInRaw) && maxInRaw > 0 ? { maxInputChars: Math.floor(maxInRaw) } : {}),
+        });
+      } catch (err) {
+        if (outputName) ctx.stepOutputs?.set(outputName, { ok: false });
+        throw err;
+      }
+      if (result.skipped) {
+        // Too quiet to summarize: stop the run so the Notify step after this
+        // does not send an empty summary, and keep a scheduled tick out of
+        // the run log.
+        if (outputName) ctx.stepOutputs?.set(outputName, { ok: false });
+        ctx.idleActions = (ctx.idleActions ?? 0) + 1;
+        ctx.halt = { reason: `only ${result.messageCount} message(s) in the window, so nothing was summarized` };
+        return { skipped: true, messageCount: result.messageCount };
+      }
+      if (outputName && ctx.stepOutputs) {
+        ctx.stepOutputs.set(outputName, { ok: true, output: capStepOutput(result.summary ?? '').value });
+      }
+      return {
+        messageCount: result.messageCount,
+        channels: targets.length,
+        sinceMs,
+        ...(result.model ? { model: result.model } : {}),
+        ...(result.droppedForLength ? { droppedForLength: result.droppedForLength } : {}),
+        ...(ctx.dryRun ? { summary: result.summary } : {}),
+      };
     }
 
     case 'action.runScript': {
@@ -482,6 +700,9 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
       const scopeArg = scopeOverride !== undefined ? { scopeOverride } : {};
       // #6316: only forward when on, so the default call shape is unchanged.
       const splitArg = p.splitLongMessages === true ? { splitLongMessages: true } : {};
+      // #6341 P4: same rule. A literal name, not tokens; empty means none.
+      const senderNameStr = typeof p.senderName === 'string' ? p.senderName.trim() : '';
+      const splitArgWithName = senderNameStr ? { ...splitArg, senderName: senderNameStr } : splitArg;
 
       // #4340 Phase 3. Only forward the key when set, so the default (unset)
       // call shape — and thus the run-log resolvedParams and every existing
@@ -534,7 +755,7 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
             && typeof triggerHash === 'string' && triggerHash.length > 0
             ? { replyToHash: triggerHash }
             : {};
-          await pushOrSkipTxDisabled(results, () => deps.sendMessage({ sourceId: sid, text, channel: fallbackChannel, destination: to, ...replyToHashArg }));
+          await pushOrSkipMesh(results, ctx, sid, () => deps.sendMessage({ sourceId: sid, text, channel: fallbackChannel, destination: to, ...replyToHashArg }), { text });
           continue;
         }
 
@@ -553,7 +774,7 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
           // unknown), so the chosen scope governs a DM's propagation just as it does
           // a channel broadcast — dropping it forced DMs onto the source default.
           // 'inherit' still leaves scopeArg empty, so DMs default as before.
-          await pushOrSkipTxDisabled(results, () => deps.sendMessage({ sourceId: sid, text, channel: fallbackChannel, destination, replyId, ...scopeArg, ...splitArg, ...attemptsArg, ...hopLimitArg }));
+          await pushOrSkipMesh(results, ctx, sid, () => deps.sendMessage({ sourceId: sid, text, channel: fallbackChannel, destination, replyId, ...scopeArg, ...splitArgWithName, ...attemptsArg, ...hopLimitArg }), { text });
           continue;
         }
         const srcChannels = (await ctx.data.getChannels?.(sid)) ?? [];
@@ -561,7 +782,7 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
           if (sel.protocol && proto && sel.protocol !== proto) continue; // wrong-protocol channel
           const match = srcChannels.find((c) => c.name.toLowerCase() === sel.name.toLowerCase() && c.role !== 0);
           if (!match) continue; // channel not present on this source
-          await pushOrSkipTxDisabled(results, () => deps.sendMessage({ sourceId: sid, text, channel: match.id, destination, replyId, ...scopeArg, ...splitArg, ...attemptsArg, ...hopLimitArg }));
+          await pushOrSkipMesh(results, ctx, sid, () => deps.sendMessage({ sourceId: sid, text, channel: match.id, destination, replyId, ...scopeArg, ...splitArgWithName, ...attemptsArg, ...hopLimitArg }), { text });
         }
       }
 
@@ -625,7 +846,9 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
       const hopLimit = parseHopLimitOverride(p.hopLimit) ?? null;
 
       const results: unknown[] = [];
-      await pushOrSkipTxDisabled(results, () => deps.broadcastWaypoint({
+      // Airtime gate BEFORE the dep: the dep stamps the 30-minute floor, and a
+      // skipped send must not use it up.
+      await pushOrSkipMesh(results, ctx, wpSource, () => deps.broadcastWaypoint({
         sourceId: wpSource,
         automationKey: `${ctx.automationId ?? 'unsaved'}:${waypointKey}`,
         latitude,
@@ -704,10 +927,10 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
             results.push({ skipped: true, reason: 'tapback on MeshCore needs a triggering MeshCore message on the same source' });
             continue;
           }
-          await pushOrSkipTxDisabled(results, () => deps.sendTapback({ sourceId: sid, emoji, meshcoreMessageId }));
+          await pushOrSkipMesh(results, ctx, sid, () => deps.sendTapback({ sourceId: sid, emoji, meshcoreMessageId }));
           continue;
         }
-        await pushOrSkipTxDisabled(results, () => deps.sendTapback({ sourceId: sid, emoji, channel, destination, replyId, ...tapbackHopArg }));
+        await pushOrSkipMesh(results, ctx, sid, () => deps.sendTapback({ sourceId: sid, emoji, channel, destination, replyId, ...tapbackHopArg }));
       }
       // Unwrap the single-target case so the result shape (and run-log
       // resolvedParams) matches the original one-target behavior.
@@ -782,7 +1005,7 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
           }
           if (!target) throw new Error(`action.requestData: no target node for "${op}"`);
         }
-        await pushOrSkipTxDisabled(results, () => deps.requestData({ sourceId: sid, op, target, channel, telemetryType: op === 'telemetry' ? telemetryType : undefined, ...(advertMode ? { advertMode } : {}) }));
+        await pushOrSkipMesh(results, ctx, sid, () => deps.requestData({ sourceId: sid, op, target, channel, telemetryType: op === 'telemetry' ? telemetryType : undefined, ...(advertMode ? { advertMode } : {}) }));
       }
       return results.length === 1 ? results[0] : results;
     }
@@ -810,7 +1033,8 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
         }
         for (const path of paths) {
           const pathKey = `${ctx.automationId ?? 'unsaved'}:${node.id}:${path.publicKey}`;
-          await pushOrSkipTxDisabled(results, () => deps.runScheduledTrace({ sourceId: sid, pathKey, path, autoReturn }));
+          // Gate BEFORE the dep, so a skipped path keeps its due slot.
+          await pushOrSkipMesh(results, ctx, sid, () => deps.runScheduledTrace({ sourceId: sid, pathKey, path, autoReturn }));
         }
       }
       // Nothing was due on this tick: tell the engine this step was idle.
@@ -855,7 +1079,13 @@ export async function executeAction(node: AutomationNode, ctx: EngineEvalContext
           results.push({ skipped: true, reason: 'remote-admin reboot is not supported on MeshCore' });
           continue;
         }
-        await pushOrSkipTxDisabled(results, () => deps.rebootDevice({ sourceId: sid, seconds, targetNodeNum }));
+        // A local reboot is a command to our own radio and sends nothing on the
+        // mesh; only a remote-admin reboot goes over the air, so only it is gated.
+        if (targetNodeNum != null) {
+          await pushOrSkipMesh(results, ctx, sid, () => deps.rebootDevice({ sourceId: sid, seconds, targetNodeNum }));
+        } else {
+          await pushOrSkipTxDisabled(results, () => deps.rebootDevice({ sourceId: sid, seconds, targetNodeNum }));
+        }
       }
       return results.length === 1 ? results[0] : results;
     }

@@ -90,6 +90,9 @@ export function useDeviceConfigState(sourceId: string | null, refreshTrigger?: n
   const [txEnabled, setTxEnabled] = useState<boolean>(true);
   const [overrideDutyCycle, setOverrideDutyCycle] = useState<boolean>(false);
   const [paFanDisabled, setPaFanDisabled] = useState<boolean>(false);
+  // #6181: LoRaConfig.transparent_mode, shown read-only. MeshMonitor never
+  // writes it; the server keeps the device's own value on every LoRa save.
+  const [transparentMode, setTransparentMode] = useState<boolean>(false);
 
   // Position Config State
   const [positionBroadcastSecs, setPositionBroadcastSecs] = useState(900);
@@ -474,6 +477,7 @@ export function useDeviceConfigState(sourceId: string | null, refreshTrigger?: n
           if (config.deviceConfig.lora.paFanDisabled !== undefined) {
             setPaFanDisabled(config.deviceConfig.lora.paFanDisabled);
           }
+          setTransparentMode(config.deviceConfig.lora.transparentMode === true);
         }
 
         // Populate position config
@@ -860,7 +864,7 @@ export function useDeviceConfigState(sourceId: string | null, refreshTrigger?: n
     setRegion, hopLimit, setHopLimit, txPower, setTxPower, channelNum, setChannelNum, femLnaMode,
     setFemLnaMode, sx126xRxBoostedGain, setSx126xRxBoostedGain, ignoreMqtt, setIgnoreMqtt, configOkToMqtt,
     setConfigOkToMqtt, txEnabled, setTxEnabled, overrideDutyCycle, setOverrideDutyCycle, paFanDisabled,
-    setPaFanDisabled, positionBroadcastSecs, setPositionBroadcastSecs, positionSmartEnabled,
+    setPaFanDisabled, transparentMode, setTransparentMode, positionBroadcastSecs, setPositionBroadcastSecs, positionSmartEnabled,
     setPositionSmartEnabled, fixedPosition, setFixedPosition, fixedLatitude, setFixedLatitude, fixedLongitude,
     setFixedLongitude, fixedAltitude, setFixedAltitude, gpsUpdateInterval, setGpsUpdateInterval, gpsMode,
     setGpsMode, broadcastSmartMinimumDistance, setBroadcastSmartMinimumDistance,

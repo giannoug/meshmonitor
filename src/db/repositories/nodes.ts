@@ -14,6 +14,7 @@ import { NodeNameHistoryRepository, isMeshtasticRename } from './nodeNameHistory
 import type { TransportCounts } from '../../utils/transportSeries.js';
 import type { AircraftBasis } from '../../utils/aircraftClassification.js';
 import { resolveFirstHeard } from '../../utils/firstHeard.js';
+import { applyMeshtasticNodeNameSanitizer } from '../../utils/nodeNameSanitizerRuntime.js';
 
 /** Max ids per `IN (...)` in the batched node lookups below. */
 const NODE_LOOKUP_BATCH = 500;
@@ -239,6 +240,23 @@ export class NodesRepository extends BaseRepository {
     if (value === null || value === undefined) return null;
     // Truncate to integer - handles both Date.now() (ms) and Date.now()/1000 (s with decimals)
     return Math.floor(value);
+  }
+
+  /**
+   * Earliest `createdAt` (epoch ms) among one source's node rows, or null when it
+   * has none. The new-node alert gate uses it to tell a long-running source from
+   * a brand-new one (#6341).
+   */
+  async getEarliestNodeCreatedAt(sourceId: string): Promise<number | null> {
+    const { nodes } = this.tables;
+    const rows = await this.db
+      .select({ createdAt: nodes.createdAt })
+      .from(nodes)
+      .where(eq(nodes.sourceId, sourceId))
+      .orderBy(asc(nodes.createdAt))
+      .limit(1);
+    const v = rows[0]?.createdAt;
+    return v === null || v === undefined ? null : Number(v);
   }
 
   /**
@@ -490,6 +508,29 @@ export class NodesRepository extends BaseRepository {
       });
     }
     return out;
+  }
+
+  /**
+   * One node's identity fields on every source that holds it (#5729). The
+   * new-node alert uses it to tell whether a user already heard of the node
+   * from another source they can read. Unscoped by design: the caller filters
+   * by the user's permitted sources and never shows the list.
+   */
+  async getNodeIdentityAcrossSources(
+    nodeNum: number,
+  ): Promise<Array<{ sourceId: string; longName: string | null; shortName: string | null; hwModel: number | null }>> {
+    if (!isValidNodeNum(nodeNum)) return [];
+    const { nodes } = this.tables;
+    const rows = await this.db
+      .select({ sourceId: nodes.sourceId, longName: nodes.longName, shortName: nodes.shortName, hwModel: nodes.hwModel })
+      .from(nodes)
+      .where(eq(nodes.nodeNum, nodeNum));
+    return rows.map((row: { sourceId: string; longName: string | null; shortName: string | null; hwModel: number | null }) => ({
+      sourceId: row.sourceId,
+      longName: row.longName ?? null,
+      shortName: row.shortName ?? null,
+      hwModel: row.hwModel == null ? null : Number(row.hwModel),
+    }));
   }
 
   /**
@@ -864,9 +905,15 @@ export class NodesRepository extends BaseRepository {
     // real source row (see issue #2902).
     const effectiveSourceId = sourceId ?? (nodeData as { sourceId?: string }).sourceId ?? 'default';
 
+    // #6382: opt-in node-name anti-spam. Every Meshtastic ingest path (TCP
+    // NodeInfo, device NodeDB sync, MQTT broker/bridge) writes names here, so
+    // this is the one seam. A no-op when the feature is off or for our own node.
+    const upsertNodeNum: number = nodeData.nodeNum;
+    nodeData = applyMeshtasticNodeNameSanitizer(nodeData, effectiveSourceId);
+
     const now = this.now();
     const { nodes } = this.tables;
-    const existingNode = await this.getNode(nodeData.nodeNum, effectiveSourceId);
+    const existingNode = await this.getNode(upsertNodeNum, effectiveSourceId);
 
     if (existingNode) {
       // Treat '' (and null/undefined) as "not provided" for string identity
@@ -903,6 +950,11 @@ export class NodesRepository extends BaseRepository {
           transportLastRf: nodeData.transportLastRf ?? existingNode.transportLastRf,
           transportLastMqtt: nodeData.transportLastMqtt ?? existingNode.transportLastMqtt,
           transportLastUdp: nodeData.transportLastUdp ?? existingNode.transportLastUdp,
+          // #5156: MQTT consent + direct-RF stamp. Carried forward, so a packet
+          // whose bitfield we could not read never erases the last known bit.
+          mqttOkToMqtt: nodeData.mqttOkToMqtt ?? existingNode.mqttOkToMqtt,
+          mqttOkToMqttAt: this.coerceBigintField(nodeData.mqttOkToMqttAt ?? existingNode.mqttOkToMqttAt),
+          rfDirectLastHeard: this.coerceBigintField(nodeData.rfDirectLastHeard ?? existingNode.rfDirectLastHeard),
           isStoreForwardServer: nodeData.isStoreForwardServer ?? existingNode.isStoreForwardServer,
           macaddr: macOrExisting(nodeData.macaddr, existingNode.macaddr),
           latitude: nodeData.latitude ?? existingNode.latitude,
@@ -1007,6 +1059,9 @@ export class NodesRepository extends BaseRepository {
         transportLastRf: this.coerceBigintField(nodeData.transportLastRf),
         transportLastMqtt: this.coerceBigintField(nodeData.transportLastMqtt),
         transportLastUdp: this.coerceBigintField(nodeData.transportLastUdp),
+        mqttOkToMqtt: nodeData.mqttOkToMqtt ?? null,
+        mqttOkToMqttAt: this.coerceBigintField(nodeData.mqttOkToMqttAt),
+        rfDirectLastHeard: this.coerceBigintField(nodeData.rfDirectLastHeard),
         isStoreForwardServer: nodeData.isStoreForwardServer ?? null,
         // #5231: see the conflict-path note below — zero MACs store as null.
         macaddr: isBlankMacAddr(nodeData.macaddr) ? null : nodeData.macaddr,
@@ -1087,6 +1142,9 @@ export class NodesRepository extends BaseRepository {
         transportLastRf: this.coerceBigintField(nodeData.transportLastRf),
         transportLastMqtt: this.coerceBigintField(nodeData.transportLastMqtt),
         transportLastUdp: this.coerceBigintField(nodeData.transportLastUdp),
+        mqttOkToMqtt: nodeData.mqttOkToMqtt ?? null,
+        mqttOkToMqttAt: this.coerceBigintField(nodeData.mqttOkToMqttAt),
+        rfDirectLastHeard: this.coerceBigintField(nodeData.rfDirectLastHeard),
         isStoreForwardServer: nodeData.isStoreForwardServer ?? null,
         // #5231: an all-zero MAC joins '' as "not reported" — firmware
         // deprecated `User.macaddr` in 2.1.x and many nodes send six zero bytes.
@@ -1141,12 +1199,60 @@ export class NodesRepository extends BaseRepository {
       await this.upsert(nodes, newNode, [nodes.nodeNum, nodes.sourceId], upsertSet);
     }
 
-    await this.syncCacheNode(nodeData.nodeNum, effectiveSourceId);
+    await this.syncCacheNode(upsertNodeNum, effectiveSourceId);
   }
 
   /**
    * Generic update for a node's fields
    */
+  /**
+   * One page of node names across every source, ordered by (sourceId, nodeNum),
+   * for the node-name anti-spam re-scan (#6382). Keyset paging: pass the last
+   * row of the previous page as `after`.
+   */
+  async listNodeNamesPage(
+    after: { sourceId: string; nodeNum: number } | null,
+    limit: number,
+  ): Promise<Array<{ nodeNum: number; nodeId: string; sourceId: string; longName: string | null; shortName: string | null }>> {
+    const { nodes } = this.tables;
+    const where = after
+      ? or(gt(nodes.sourceId, after.sourceId), and(eq(nodes.sourceId, after.sourceId), gt(nodes.nodeNum, after.nodeNum)))
+      : undefined;
+    const rows = await this.db
+      .select({ nodeNum: nodes.nodeNum, nodeId: nodes.nodeId, sourceId: nodes.sourceId, longName: nodes.longName, shortName: nodes.shortName })
+      .from(nodes)
+      .where(where)
+      .orderBy(asc(nodes.sourceId), asc(nodes.nodeNum))
+      .limit(limit);
+    return rows.map((r: { nodeNum: unknown; nodeId: string; sourceId: string | null; longName: string | null; shortName: string | null }) => ({
+      nodeNum: Number(r.nodeNum),
+      nodeId: r.nodeId,
+      sourceId: r.sourceId ?? 'default',
+      longName: r.longName ?? null,
+      shortName: r.shortName ?? null,
+    }));
+  }
+
+  /**
+   * Overwrite one row's names (#6382 re-scan). Only the given fields change;
+   * this is a clean-up, so it records no rename history.
+   */
+  async setNodeNames(
+    nodeNum: number,
+    sourceId: string,
+    names: { longName?: string; shortName?: string },
+  ): Promise<void> {
+    const { nodes } = this.tables;
+    const set: Record<string, unknown> = { updatedAt: this.now() };
+    if (names.longName !== undefined) set.longName = names.longName;
+    if (names.shortName !== undefined) set.shortName = names.shortName;
+    await this.db
+      .update(nodes)
+      .set(set)
+      .where(and(eq(nodes.nodeNum, nodeNum), eq(nodes.sourceId, sourceId)));
+    await this.syncCacheNode(nodeNum, sourceId);
+  }
+
   async updateNode(nodeNum: number, updates: Partial<Omit<DbNode, 'nodeNum'>>): Promise<void> {
     const { nodes } = this.tables;
     await this.db
@@ -1186,6 +1292,40 @@ export class NodesRepository extends BaseRepository {
     }
 
     return affected;
+  }
+
+  /**
+   * #5156: record the `ok_to_mqtt` bit read from an MQTT-delivered packet of
+   * `nodeNum` on `sourceId`. UPDATE only: a node row this source does not hold
+   * yet is left alone (its next packet records it). Skips the node cache on
+   * purpose: this runs per MQTT packet, and the anonymous-viewer filter reads
+   * the columns straight from the table (`getMqttConsentWithheldNodeNums`).
+   */
+  async recordMqttConsent(nodeNum: number, sourceId: string, okToMqtt: boolean, atSec: number): Promise<void> {
+    const { nodes } = this.tables;
+    await this.db
+      .update(nodes)
+      .set({ mqttOkToMqtt: okToMqtt, mqttOkToMqttAt: this.coerceBigintField(atSec) })
+      .where(and(eq(nodes.nodeNum, nodeNum), eq(nodes.sourceId, sourceId)));
+  }
+
+  /**
+   * #5156: node numbers on `sourceId` whose latest readable MQTT consent bit is
+   * FALSE and that this source has never heard over direct RF. These are the
+   * nodes the opt-in anonymous-viewer filter hides. Unknown consent (NULL)
+   * never matches.
+   */
+  async getMqttConsentWithheldNodeNums(sourceId: string): Promise<number[]> {
+    const { nodes } = this.tables;
+    const rows = await this.db
+      .select({ nodeNum: nodes.nodeNum })
+      .from(nodes)
+      .where(and(
+        eq(nodes.sourceId, sourceId),
+        eq(nodes.mqttOkToMqtt, false),
+        isNull(nodes.rfDirectLastHeard),
+      ));
+    return (rows as Array<{ nodeNum: number | bigint }>).map((r) => Number(r.nodeNum));
   }
 
   /**
@@ -1576,6 +1716,25 @@ export class NodesRepository extends BaseRepository {
     await this.db
       .update(nodes)
       .set({ channel, channelLocked, updatedAt: this.now() })
+      .where(and(eq(nodes.nodeNum, nodeNum), eq(nodes.sourceId, sourceId)));
+
+    await this.syncCacheNode(nodeNum, sourceId);
+    return true;
+  }
+
+  /**
+   * Set or clear (`null`) the per-node Timezone Override (#6523), scoped to
+   * sourceId. MeshMonitor-local; upsertNode() never writes the column.
+   * Returns false when no row matched.
+   */
+  async setNodeTimezoneOverride(nodeNum: number, sourceId: string, timeZone: string | null): Promise<boolean> {
+    const existing = await this.getNode(nodeNum, sourceId);
+    if (!existing) return false;
+    const { nodes } = this.tables;
+
+    await this.db
+      .update(nodes)
+      .set({ timezoneOverride: timeZone, updatedAt: this.now() })
       .where(and(eq(nodes.nodeNum, nodeNum), eq(nodes.sourceId, sourceId)));
 
     await this.syncCacheNode(nodeNum, sourceId);
@@ -2374,6 +2533,34 @@ export class NodesRepository extends BaseRepository {
   /**
    * Get inactive monitored nodes — nodes in the given nodeId list whose lastHeard is before the cutoff
    */
+  /**
+   * Was node `nodeNum` heard at or after `sinceSeconds` on ANY of `sourceIds`?
+   * The inactive-node alert asks this across the sources a user can read
+   * before it calls a node inactive (#5729): a node one source stopped
+   * hearing is not inactive while another source still hears it.
+   */
+  async heardOnAnySource(nodeNum: number, sourceIds: string[], sinceSeconds: number): Promise<boolean> {
+    if (sourceIds.length === 0) return false;
+    try {
+      const { nodes } = this.tables;
+      const rows = await this.db
+        .select({ nodeNum: nodes.nodeNum })
+        .from(nodes)
+        .where(and(
+          eq(nodes.nodeNum, nodeNum),
+          inArray(nodes.sourceId, sourceIds),
+          isNotNull(nodes.lastHeard),
+          gte(nodes.lastHeard, sinceSeconds),
+        ))
+        .limit(1);
+      return rows.length > 0;
+    } catch (error) {
+      // Fail toward "heard": a failed read must not raise a false alert.
+      logger.error('Failed to query node last-heard across sources:', error);
+      return true;
+    }
+  }
+
   async getInactiveMonitoredNodes(
     nodeIds: string[],
     cutoffSeconds: number,

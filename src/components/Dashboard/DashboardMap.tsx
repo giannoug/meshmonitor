@@ -17,7 +17,7 @@ import 'leaflet/dist/leaflet.css';
 import { Popup } from 'react-leaflet';
 import { createNodeIcon } from '../../utils/mapIcons';
 import { markerAgeOpacity } from '../../utils/markerAgeOpacity';
-import { getNodeTypeCategory, categoryGlyphFamily, markerRoleProps } from '../../utils/nodeTypeCategory';
+import { getNodeTypeCategory, categoryGlyphFamily, markerRoleProps, isRepeaterClassNode } from '../../utils/nodeTypeCategory';
 import { getHopColor } from '../../utils/mapIcons';
 import { NodeMarkersLayer, type NodeMarkerDescriptor } from '../map/layers/NodeMarkersLayer';
 import type { CustomTileset } from '../../config/tilesets';
@@ -51,6 +51,12 @@ import {
 import { getSourceColor, resolveSourceColor } from '../../utils/sourceColors';
 import { nodeSourceRingColor, nodeGatewayRingColor, applyNodeSourceRing } from './nodeSourceRing';
 import type { NodeGatewayRef } from '../../hooks/useDashboardData';
+import {
+  GatewayNameContext,
+  buildGatewayNameIndex,
+  resolveGatewayLabel,
+  gatewayLegendText,
+} from '../map/popups/gatewayLabel';
 import { getOwnNodePositions } from '../../utils/ownNodePositions';
 import { nodePassesTransportFilter, isMqttOnlySourceType } from '../../utils/nodeTransport';
 import { shouldDiscardPosition } from '../../utils/nullIsland';
@@ -88,7 +94,10 @@ import { DuctingControl } from '../map/DuctingControl';
 import subToggleStyles from '../map/MapSubToggle.module.css';
 import { AccuracyRegionsLayer, type AccuracyRegionDescriptor } from '../map/layers/AccuracyRegionsLayer';
 import { UiIcon } from '../icons';
+import MapRepeatersOnlyToggle from '../map/MapRepeatersOnlyToggle';
 import { buildLiveNodePositionMap, type TracerouteRenderSegment } from '../../utils/tracerouteSegments';
+import { usePublicInstanceView } from '../../hooks/usePublicInstanceView';
+import { viewerPrecisionBits } from '../../utils/publicInstanceMode';
 
 export interface DashboardMapProps {
   nodes: any[];
@@ -284,6 +293,8 @@ export default function DashboardMap({
     colorNodesByGateway,
     setColorNodesByGateway,
     aircraftDisplayMode,
+    showRepeatersOnly,
+    setShowRepeatersOnly,
     setAircraftDisplayMode,
     showAgedOutAircraft,
     setShowAgedOutAircraft,
@@ -292,6 +303,7 @@ export default function DashboardMap({
     aircraftTrailHours,
     setAircraftTrailHours,
   } = useMapContext();
+  const publicView = usePublicInstanceView();
   const showRfNodes = isMqttOnlySource ? true : rawShowRfNodes;
   const showUdpNodes = isMqttOnlySource ? true : rawShowUdpNodes;
   const showMqttNodes = isMqttOnlySource ? true : rawShowMqttNodes;
@@ -369,6 +381,8 @@ export default function DashboardMap({
     // Likely-aircraft Hide: suppress the marker, except a favourite is never
     // hidden by this toggle. Aged-out aircraft follow "Show aged-out" only.
     const nodesWithTruePos = eligible.filter((e) => {
+      // Repeaters only (#5891): the local node stays; favourites do not.
+      if (showRepeatersOnly && !e.node.isLocal && !isRepeaterClassNode(e.node)) return false;
       if (isAgedOutAircraft(e.node)) return showAgedOutAircraft === true;
       return !(aircraftDisplayMode === 'hide' && e.node.likelyAircraft === true && !e.node.isFavorite);
     });
@@ -383,8 +397,8 @@ export default function DashboardMap({
         item: node,
         id: unifiedNodeKey(node) ?? String(node.nodeNum),
         latLng: [truePos.lat, truePos.lng] as [number, number],
-        bits: node.positionPrecisionBits,
-        isOverride: node.positionIsOverride,
+        bits: viewerPrecisionBits(node.positionPrecisionBits, publicView.active),
+        isOverride: !publicView.active && node.positionIsOverride,
       })),
       // #5177: "Spread Nodes" off pins every marker on its reported point.
       { enabled: spreadNodes },
@@ -393,7 +407,7 @@ export default function DashboardMap({
     return { nodesWithPosition: positionedNodes, nowMs: referenceNowMs, cutoffTime: ageCutoffTime, aircraftCountOnMap: aircraftCount, agedOutCountOnMap: agedOutCount };
   // `spreadNodes` (#5177) changes every resolved position without changing any
   // node, so it has to be a dependency or toggling it leaves the markers put.
-  }, [nodes, effectiveMaxAge, effectiveInfraMaxAge, infraNever, showRfNodes, showUdpNodes, showMqttNodes, spreadNodes, aircraftDisplayMode, showAgedOutAircraft]);
+  }, [nodes, effectiveMaxAge, effectiveInfraMaxAge, infraNever, showRfNodes, showUdpNodes, showMqttNodes, spreadNodes, aircraftDisplayMode, showAgedOutAircraft, showRepeatersOnly, publicView.active]);
 
   // #5578: nodes that get a MARKER. A MeshCore node whose latest advert had no
   // position loses its marker (and measure/3D point) when the toggle is on;
@@ -421,6 +435,14 @@ export default function DashboardMap({
     }
     return Array.from(ids).sort();
   }, [nodes]);
+
+  // #6386: nodeNum → known names, so the gateway legend and popup chips can
+  // show a name instead of the raw id. Display-only — `gatewayIds` (the colour
+  // domain) stays keyed on the raw id. Unified-only: only it carries gateways.
+  const gatewayNameIndex = useMemo(
+    () => (isUnified ? buildGatewayNameIndex(nodes) : null),
+    [nodes, isUnified],
+  );
 
   // #4835: live packet traffic resolves each flight against the markers this
   // map draws. Built only while the layer is on. The Unified map colours a
@@ -571,8 +593,8 @@ export default function DashboardMap({
   // to a currently-visible MeshCore node. Gated by the "Show Neighbors" toggle.
   // Endpoints are filtered through the same node pipeline above, so links to a
   // hidden node (stale / ignored / RF off) naturally drop out. Deduped by the
-  // unordered {publicKey, neighborPublicKey} pair (shared `dedupByUnorderedPair`,
-  // #4047 Phase 7 WP7) so the same link reported by multiple sources (Unified
+  // unordered {publicKey, neighborPublicKey} pair (shared `pairNeighborRecords`,
+  // #6403; freshest direction wins) so the same link reported by multiple sources (Unified
   // view) draws once. Emits descriptors for the shared `NeighborLinksLayer` —
   // fixed cyan/dashed look preserved verbatim, no `children` (no popup).
   //
@@ -711,12 +733,13 @@ export default function DashboardMap({
       const descriptor: NodeMarkerDescriptor = {
         key: markerKey,
         position: [pos.lat, pos.lng],
-        iconSig: `${hops}|${shortName ?? ''}|${isRouter ? 1 : 0}|${roleCategory}|${node.isUnmessagable ? 1 : 0}|${markAircraft ? 1 : 0}|${mapPinStyle}|${mapPinColorMode}|${sourceRingColor ?? ''}`,
+        iconSig: `${hops}|${node.isLocal ? 'L' : ''}|${shortName ?? ''}|${isRouter ? 1 : 0}|${roleCategory}|${node.isUnmessagable ? 1 : 0}|${markAircraft ? 1 : 0}|${mapPinStyle}|${mapPinColorMode}|${sourceRingColor ?? ''}`,
         buildIcon: () =>
           applyNodeSourceRing(createNodeIcon({
             variant: 'meshtastic',
             hops,
             isSelected: false,
+            isLocal: node.isLocal === true,
             isRouter,
             roleCategory,
             isUnmessagable: !!node.isUnmessagable,
@@ -757,13 +780,13 @@ export default function DashboardMap({
   // style.
   const accuracyRegions: AccuracyRegionDescriptor[] = showAccuracyRegions
     ? nodesWithPosition
-        .filter(({ node }) => hasAccuracyCell(node.positionPrecisionBits, node.positionIsOverride))
+        .filter(({ node }) => hasAccuracyCell(viewerPrecisionBits(node.positionPrecisionBits, publicView.active), !publicView.active && node.positionIsOverride))
         .map(({ node }) => {
           // Center on the node's TRUE reported position, not the offset marker
           // pos, so the offset marker reads as sitting inside its cell (#4016).
           const center = getNodeLatLng(node);
           if (!center) return null;
-          const bounds = precisionCellBounds(center.lat, center.lng, node.positionPrecisionBits as number);
+          const bounds = precisionCellBounds(center.lat, center.lng, viewerPrecisionBits(node.positionPrecisionBits, publicView.active) as number);
           return {
             key: `accuracy-${node.nodeNum ?? node.nodeId ?? node.user?.id}`,
             bounds,
@@ -791,6 +814,7 @@ export default function DashboardMap({
     : [];
 
   return (
+    <GatewayNameContext.Provider value={gatewayNameIndex}>
     <div className="dashboard-map-container" style={{ position: 'relative' }}>
       {effective3D ? (
         <>
@@ -1015,7 +1039,9 @@ export default function DashboardMap({
                 className="dashboard-polar-grid-legend__swatch"
                 style={{ background: getSourceColor(gid, gatewayIds) }}
               />
-              <span className="dashboard-polar-grid-legend__name">{gid}</span>
+              <span className="dashboard-polar-grid-legend__name" title={gid}>
+                {gatewayLegendText(resolveGatewayLabel(gid, null, gatewayNameIndex))}
+              </span>
             </div>
           ))}
         </div>
@@ -1044,6 +1070,7 @@ export default function DashboardMap({
             >
               <UiIcon name="fitBounds" size={16} />
             </button>
+            <MapRepeatersOnlyToggle active={showRepeatersOnly} onChange={setShowRepeatersOnly} />
           </div>
           <>
           {/* #3636: node-to-node LOS distance measurement toggle. Needs at least
@@ -1385,5 +1412,6 @@ export default function DashboardMap({
         </div>
       )}
     </div>
+    </GatewayNameContext.Provider>
   );
 }

@@ -88,8 +88,9 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_cache_bypass $http_upgrade;
 
-        # Timeouts for long-running requests
-        proxy_read_timeout 90s;
+        # Timeouts for long-running requests. A manual MeshCore action can wait
+        # up to 180 s for the radio slot (#6493), so keep read above that.
+        proxy_read_timeout 300s;
         proxy_connect_timeout 90s;
         proxy_send_timeout 90s;
     }
@@ -274,7 +275,7 @@ services:
       - "traefik.http.routers.meshmonitor.rule=Host(`meshmonitor.example.com`)"
       - "traefik.http.routers.meshmonitor.entrypoints=websecure"
       - "traefik.http.routers.meshmonitor.tls.certresolver=letsencrypt"
-      - "traefik.http.services.meshmonitor.loadbalancer.server.port=8080"
+      - "traefik.http.services.meshmonitor.loadbalancer.server.port=3001"
       - "traefik.http.routers.meshmonitor-http.rule=Host(`meshmonitor.example.com`)"
       - "traefik.http.routers.meshmonitor-http.entrypoints=web"
       - "traefik.http.routers.meshmonitor-http.middlewares=redirect-to-https"

@@ -3,7 +3,7 @@
  */
 import { useEffect, useRef } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import DashboardMap from './DashboardMap';
 import { darkOverlayColors } from '../../config/overlayColors';
 // D3's most-permissive cross-source rule (#4412 Phase 3): DashboardMap itself
@@ -47,7 +47,9 @@ const mocks = vi.hoisted(() => ({
     showAgedOutAircraft: false,
     // #5364/#5365 Phase 3 flight trails.
     aircraftDisplayMode: 'mark' as string,
+    showRepeatersOnly: false,
     showAircraftTrails: false,
+    colorNodesByGateway: false,
     // #5561 cross-source "heard here" edges.
     showCrossSourceLinks: false,
     // #5580 traceroute-confirmed sub-toggle (default on in the real context).
@@ -58,6 +60,7 @@ const mocks = vi.hoisted(() => ({
   // #5734: the admin's ductingOverlayEnabled switch, as the hook reads it.
   ductingEnabled: false,
   setShowDucting: vi.fn(),
+  setShowRepeatersOnly: vi.fn(),
   setShowCrossSourceLinks: vi.fn(),
   setShowTracerouteConfirmedLinks: vi.fn(),
   // #5580: props the map hands the confirmed-links layer (null = not mounted).
@@ -212,8 +215,12 @@ vi.mock('../../contexts/MapContext', () => ({
     showAgedOutAircraft: mocks.mapContext.showAgedOutAircraft,
     setShowAgedOutAircraft: vi.fn(),
     aircraftDisplayMode: mocks.mapContext.aircraftDisplayMode,
+    showRepeatersOnly: mocks.mapContext.showRepeatersOnly,
+    setShowRepeatersOnly: mocks.setShowRepeatersOnly,
     setAircraftDisplayMode: vi.fn(),
     showAircraftTrails: mocks.mapContext.showAircraftTrails,
+    colorNodesByGateway: mocks.mapContext.colorNodesByGateway,
+    setColorNodesByGateway: vi.fn(),
     setShowAircraftTrails: vi.fn(),
     aircraftTrailHours: 6,
     setAircraftTrailHours: vi.fn(),
@@ -512,7 +519,9 @@ describe('DashboardMap', () => {
       showMqttNodes: true,
       showAgedOutAircraft: false,
       aircraftDisplayMode: 'mark',
+      showRepeatersOnly: false,
       showAircraftTrails: false,
+      colorNodesByGateway: false,
       showCrossSourceLinks: false,
       showTracerouteConfirmedLinks: true,
       showDucting: false,
@@ -1039,6 +1048,45 @@ describe('DashboardMap', () => {
       // 1_000 kept, 3_000 within 5 s dropped, 60_000 kept, 62_000 dropped.
       expect(mocks.renderedTrails[0].times).toEqual([1_000, 60_000]);
       expect(mocks.renderedTrails[0].label).toBe('Plane');
+    });
+  });
+
+  describe('Repeaters only chip (#5891)', () => {
+    const at = (n: number, extra: Record<string, unknown>) => ({
+      nodeNum: 0x5a000000 + n,
+      user: { id: `!5a00000${n}`, shortName: `R${n}`, longName: `Node ${n}` },
+      position: { latitude: 35 + n * 0.1, longitude: -80 - n * 0.1 },
+      hopsAway: 1,
+      role: 0,
+      lastHeard: recent,
+      ...extra,
+    });
+    const mixed = [
+      at(1, { role: 2 }),
+      at(2, { role: 0 }),
+      at(3, { role: 0, isFavorite: true }),
+      at(4, { role: 0, isLocal: true }),
+      at(5, { isMeshCore: true, advType: 2, role: undefined }),
+      at(6, { isMeshCore: true, advType: 1, role: undefined }),
+    ];
+
+    it('off keeps every node', () => {
+      render(<DashboardMap {...defaultProps} nodes={mixed} />);
+      expect(screen.getAllByTestId('map-marker')).toHaveLength(6);
+    });
+
+    it('on keeps repeaters and the local node only, favourites included in the cut', () => {
+      mocks.mapContext.showRepeatersOnly = true;
+      render(<DashboardMap {...defaultProps} nodes={mixed} />);
+      expect(screen.getAllByTestId('map-marker')).toHaveLength(3);
+    });
+
+    it('the header toggle reports the opposite value', () => {
+      render(<DashboardMap {...defaultProps} nodes={mixed} />);
+      const chip = document.querySelector('button[aria-pressed]') as HTMLButtonElement;
+      expect(chip.getAttribute('aria-pressed')).toBe('false');
+      fireEvent.click(chip);
+      expect(mocks.setShowRepeatersOnly).toHaveBeenCalledWith(true);
     });
   });
 
@@ -1595,4 +1643,25 @@ describe('DashboardMap — Map age filter names the Settings window (#5344)', ()
     expect(slider).toHaveAttribute('aria-valuetext', 'map.ageAllUnlimited');
   });
 
+  // #6386: the gateway legend shows a known name, keeping the raw id in parens
+  // and in the tooltip; an unknown gateway falls back to its raw id.
+  it('#6386: gateway legend shows the gateway name with its id, or the raw id when unknown', () => {
+    mocks.mapContext.colorNodesByGateway = true;
+    const gateways = [
+      { sourceId: 'mqtt', gatewayId: '!04e36b84', gatewayNodeNum: 0x04e36b84, receptionCount: 1, lastHeard: recent },
+      { sourceId: 'mqtt', gatewayId: '!0000beef', gatewayNodeNum: null, receptionCount: 1, lastHeard: recent },
+    ];
+    const relayed = { ...nodeWithPosition, nodeNum: 1, gateways };
+    const gatewayNode = {
+      nodeNum: 0x04e36b84,
+      user: { id: '!04e36b84', shortName: 'GW1', longName: 'Hilltop Gateway' },
+      position: null,
+      lastHeard: recent,
+    };
+    render(<DashboardMap {...defaultProps} sourceId="__unified__" nodes={[relayed, gatewayNode]} />);
+    const legend = screen.getByRole('note', { name: 'Node gateway colours' });
+    const named = within(legend).getByText('Hilltop Gateway (!04e36b84)');
+    expect(named).toHaveAttribute('title', '!04e36b84');
+    expect(within(legend).getByText('!0000beef')).toBeInTheDocument();
+  });
 });

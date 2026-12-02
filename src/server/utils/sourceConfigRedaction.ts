@@ -52,6 +52,10 @@ import type {
   MeshCoreObserverBrokerConfig,
 } from '../meshcoreConfig.js';
 import type { MeshCoreMqttSourceConfig } from '../meshcoreMqttManager.js';
+import type {
+  MeshCoreMqttBrokerForwardTarget,
+  MeshCoreMqttBrokerSourceConfig,
+} from '../services/meshcoreMqttBrokerConfig.js';
 import type { MqttBridgeSourceConfig } from '../mqttBridgeManager.js';
 import type { MqttBrokerSourceConfig } from '../mqttBrokerManager.js';
 import type { ReticulumSourceConfig } from '../reticulumConfig.js';
@@ -426,6 +430,10 @@ const OBSERVER_BROKER: Spec<MeshCoreObserverBrokerConfig> = {
   tokenAudience: withheld,
   label: granted(),
   rejectUnauthorized: granted(),
+  // Owner claims (#6454): the email is PII and the key ties the observer to
+  // a person. Editors only, like tokenAudience.
+  ownerPublicKey: withheld,
+  ownerEmail: withheld,
 };
 
 const OBSERVER: Spec<MeshCoreObserverConfig> = {
@@ -434,6 +442,8 @@ const OBSERVER: Spec<MeshCoreObserverConfig> = {
   brokerUrl: grantedUrl(),
   iataCode: granted(),
   tokenAudience: withheld,
+  ownerPublicKey: withheld,
+  ownerEmail: withheld,
   // An entry is identified by the endpoint it names, never by its position.
   brokers: grantedListOf(OBSERVER_BROKER, (entry) =>
     typeof entry.url === 'string' ? urlEntryIdentity(entry.url) : null,
@@ -491,6 +501,55 @@ const MESHCORE_MQTT: Spec<MeshCoreMqttSourceConfig> = {
   password: secret({ endpoint: 'brokerUrl' }),
   rejectUnauthorized: withheld,
   autoConnect: open(),
+  // #6532: which observer is the owner's node. Same class as the broker
+  // allowlist: an editor setting, not shown to a viewer.
+  localObserverKey: withheld,
+};
+
+/**
+ * Embedded MeshCore MQTT broker (#6197). The listener port is an endpoint
+ * (granted); the observer allowlist, limits and forwarding targets are
+ * settings an editor sees but a viewer does not; every password is a secret.
+ * A target's password is tied to its URL, so an editor who repoints a target
+ * cannot keep sending the old password to the new host.
+ */
+const MESHCORE_BROKER_TARGET: Spec<MeshCoreMqttBrokerForwardTarget> = {
+  id: withheld,
+  label: withheld,
+  enabled: withheld,
+  url: { edit: 'url' },
+  identityMode: withheld,
+  username: withheld,
+  password: secret({ endpoint: 'url' }),
+  tokenAudience: withheld,
+  observers: withheld,
+  iataFilter: withheld,
+  rejectUnauthorized: withheld,
+};
+
+const MESHCORE_MQTT_BROKER: Spec<MeshCoreMqttBrokerSourceConfig> = {
+  listener: nested<MeshCoreMqttBrokerSourceConfig['listener']>({
+    port: granted(),
+    host: granted(),
+  }),
+  auth: nested<MeshCoreMqttBrokerSourceConfig['auth']>({
+    tokenAudience: withheld,
+    allowedObservers: withheld,
+    username: withheld,
+    password: secret(),
+  }),
+  regions: open(stringList),
+  limits: withheld,
+  forwarding: nested<NonNullable<MeshCoreMqttBrokerSourceConfig['forwarding']>>({
+    ownIdentityName: withheld,
+    // No viewer projection: a viewer never sees where observer data is sent.
+    targets: {
+      fields: MESHCORE_BROKER_TARGET as Record<string, FieldRule>,
+      edit: 'list',
+      identity: (entry) => (typeof entry.id === 'string' && entry.id !== '' ? entry.id : null),
+    },
+  }),
+  autoConnect: open(),  localObserverKey: withheld, // #6532, as MESHCORE_MQTT
 };
 
 const MQTT_BRIDGE: Spec<MqttBridgeSourceConfig> = {
@@ -515,6 +574,7 @@ const MQTT_BRIDGE: Spec<MqttBridgeSourceConfig> = {
   dropAutomationUplinks: withheld,
   skipRaise: withheld,
   relayOtherBridges: withheld,
+  uplinkRewriteFanOut: withheld,
 };
 
 const MQTT_BROKER: Spec<MqttBrokerSourceConfig> = {
@@ -573,6 +633,7 @@ export const SOURCE_CONFIG_SPECS: Record<Source['type'], Record<string, FieldRul
   meshtastic_tcp: MESHTASTIC_TCP,
   meshcore: MESHCORE,
   meshcore_mqtt: MESHCORE_MQTT,
+  meshcore_mqtt_broker: MESHCORE_MQTT_BROKER,
   mqtt_bridge: MQTT_BRIDGE,
   mqtt_broker: MQTT_BROKER,
   reticulum: RETICULUM,

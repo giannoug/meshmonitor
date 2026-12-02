@@ -114,6 +114,8 @@ export class MeshCoreMentionNotificationService {
   async handleMessage(msg: MeshCoreMessage, sourceId: string): Promise<MentionOutcome> {
     // An ignored or blocked sender is stored but must not alert (#5408).
     if (msg.filtered) return 'out_of_scope';
+    // An old room post pulled again by "Clear stored posts & re-sync" (#6579).
+    if (msg.resynced) return 'out_of_scope';
     const venue = mentionVenue(msg);
     if (!venue) return 'out_of_scope';
 
@@ -168,13 +170,14 @@ export class MeshCoreMentionNotificationService {
         ? { data: { type: 'channel' as const, channelId: venue.channelIdx, messageId: msg.id } }
         : {}),
       // Same key as the message notifier, so a recipient who got this alert
-      // gets no second one for the message. A mute on the venue wins (P11 Q3).
+      // gets no second one for the message. A mute on the venue wins (P11 Q3)
+      // unless the rule has `allowMentions` (#6490).
       dedup: { key: meshcoreNotificationKey(msg, { roomKey: msg.toPublicKey ?? undefined }) },
       ...(msg.keyFingerprint ? { keyFingerprint: msg.keyFingerprint } : {}),
       muteVenue:
         venue.kind === 'channel'
-          ? { isDirectMessage: false, channelId: venue.channelIdx }
-          : { isDirectMessage: true, muteKey: (msg.toPublicKey ?? '').toLowerCase() || undefined },
+          ? { isDirectMessage: false, channelId: venue.channelIdx, isMention: true }
+          : { isDirectMessage: true, muteKey: (msg.toPublicKey ?? '').toLowerCase() || undefined, isMention: true },
     });
     return 'sent';
   }

@@ -82,10 +82,18 @@ export const TABLE_ORDER = [
   // per COVERAGE_P1_SPEC.md Decision D9), but migrated rather than skipped so
   // a backend move doesn't silently blank out an in-progress survey.
   'coverage_receptions',
+  // 5891 P3: imported-file batches (per-source, no FKs, UUID PK).
+  'coverage_imports',
+  'coverage_walkabout_sessions',
+  'coverage_walkabout_samples',
+  'coverage_walkabout_receptions',
   // 5561: hourly cross-source "heard here" link aggregates (txSourceId +
   // rxSourceId, no single sourceId, no FKs). Regenerable, but migrated like
   // coverage_receptions so a backend move keeps the map edges.
   'cross_source_links',
+  // 6210: daily per-source direct RF contact rollup (sourceId, no FKs).
+  // Long-retention history the report reads, so migrate it with the data.
+  'direct_rf_contacts',
   // 4114: durable ok_to_mqtt violation history (sourceId, no FKs). Deliberately
   // migrated — unlike the transient packet logs above, this table is long-retention
   // history (90d) that the Analysis report reads, so dropping it on a backend
@@ -130,6 +138,8 @@ export const TABLE_ORDER = [
   'meshcore_hop_snr',
   // #6276: attempt log of MeshCore traces sent (answered, timeout, failed).
   'meshcore_trace_runs',
+  // #6634: route + outcome of each MeshCore DM attempt (path suggester learning).
+  'meshcore_dm_path_attempts',
   // #6274: per-repeater first-seen ledger for the confirmed new-neighbour alert.
   'meshcore_neighbor_watch',
   // #5862: node rename history (names the nodes broadcast).
@@ -141,7 +151,9 @@ export const TABLE_ORDER = [
   // #5785: remembered MeshCore remote-admin logins (honoured only while the
   // source's companion key matches selfPublicKey).
   'meshcore_admin_sessions',
-  'solar_estimates',
+  // #6523: global Open-Meteo sunlight cache (no sourceId). Replaced the
+  // forecast.solar `solar_estimates` table, which migration 246 drops.
+  'solar_irradiance',
   'system_backup_history',
   // 3271: global estimated positions (no sourceId, no FK — one row per nodeNum)
   'estimated_positions',
@@ -171,10 +183,16 @@ export const TABLE_ORDER = [
   // brokers that don't verify the signed token. Same one-row-per-source shape
   // as meshcore_observer_keys above.
   'meshcore_observer_credentials',
+  // Global script secrets: names in the clear, values as AES-256-GCM envelopes
+  // keyed from SESSION_SECRET. No FKs.
+  'script_secrets',
   // 6195: per-source encrypted Ed25519 device identity private key for MeshCore
   // Companion sources, used for server-side DM decryption (#6194 echo match).
   // Same one-row-per-source shape as meshcore_observer_keys above.
   'meshcore_source_pki_keys',
+  // 4305: per-source generated Meshtastic identity (sealed X25519 key) and
+  // persisted send state for MQTT-native send. One row per source.
+  'mqtt_native_identities',
   // per-source async message store (Dead Drop / Mailbox)
   'dead_drop_messages',
   // 3653: global Automation Engine tables. No sourceId / no FK to users; the
@@ -198,6 +216,8 @@ export const TABLE_ORDER = [
   // 3195: global manual solar classification per physical node. No sourceId /
   // no FK — a solar panel belongs to the hardware, not a source.
   'solar_node_overrides',
+  // 6600: global battery chemistry per physical node. No sourceId / no FK.
+  'battery_chemistry_overrides',
   // 5354: global tracked-asset flag + retention per physical node. No sourceId /
   // no FK — the flag belongs to the hardware, not a source.
   'asset_nodes',
@@ -221,7 +241,8 @@ export const SOURCE_SCOPED_TABLES = new Set([
   'embed_profiles', 'meshcore_nodes', 'meshcore_messages',
   'meshcore_neighbor_info', 'meshcore_packet_log',
   'meshcore_heard_repeaters', 'message_events', 'message_translations', 'meshtastic_heard_repeaters',
-  'mqtt_packet_log', 'mqtt_ok_to_mqtt_violations', 'coverage_receptions',
+  'mqtt_packet_log', 'mqtt_ok_to_mqtt_violations', 'coverage_receptions', 'coverage_imports',
+  'coverage_walkabout_sessions', 'coverage_walkabout_samples', 'coverage_walkabout_receptions',
   'atak_contacts', 'mesh_beacon_offers', 'aircraft_flight_matches',
   'meshcore_ignored_nodes', 'meshcore_message_filters',
   'auto_favorite_targets', 'auto_favorite_assignments',
@@ -242,7 +263,7 @@ export const SKIP_TABLES = new Set([
   'meshcore_pathfinding_targets', // Non-essential (re-selectable Auto-Pathfinding allowlist, mirrors auto_traceroute_nodes)
   'auto_key_repair_state', // Non-essential
   'auto_key_repair_log', // Non-essential logging
-  // solar_estimates - REMOVED: Users want historical solar data preserved
+  'solar_estimates', // #6523: retired forecast.solar cache; migration 246 drops it
   'system_backup_history', // Non-essential
   'user_map_preferences', // Column mapping issues
 ]);

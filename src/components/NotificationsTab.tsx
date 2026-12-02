@@ -25,6 +25,7 @@ import {
 } from './monitoredNodes';
 import { UiIcon } from './icons';
 import NotificationFormatSection from './NotificationFormatSection';
+import NotificationScopePanel from './NotificationScopePanel';
 import styles from './NotificationsTab.module.css';
 import { defaultNotificationPreferences } from '../utils/notificationDefaults';
 import { notificationCapabilities, loadNotificationChannels } from '../utils/notificationCapabilities';
@@ -163,6 +164,8 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
   // Nothing is saved for this source yet: the values shown are the built-in
   // defaults, not another source's settings. The first save creates the row.
   const [usingDefaults, setUsingDefaults] = useState(false);
+  // This source has its own settings, overriding the mesh-wide default (#5729).
+  const [isOverride, setIsOverride] = useState(false);
   // A region feed lists only channels it has seen, so a saved id can be missing
   // from the list. Show it too, so the user can untick it and a save never drops
   // it unseen (#6307).
@@ -214,7 +217,7 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
   // Meshtastic channels — never loaded their saved preferences.
   useEffect(() => {
     void loadChannels().finally(() => loadPreferences());
-    void loadNodes();
+    if (caps.nodeMonitoring) void loadNodes();
     // Subscription state is per source too (#5493).
     void checkNotificationStatus();
   }, [currentSourceId]);
@@ -350,10 +353,11 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
   const loadPreferences = async () => {
     try {
       const qs = currentSourceId ? `?sourceId=${encodeURIComponent(currentSourceId)}` : '';
-      const { usingDefaults: responseUsingDefaults, ...response } =
-        await api.get<NotificationPreferences & { usingDefaults?: boolean }>(`/api/push/preferences${qs}`);
+      const { usingDefaults: responseUsingDefaults, isOverride: responseIsOverride, usingMeshDefault: _usingMesh, ...response } =
+        await api.get<NotificationPreferences & { usingDefaults?: boolean; isOverride?: boolean; usingMeshDefault?: boolean }>(`/api/push/preferences${qs}`);
 
       setUsingDefaults(responseUsingDefaults === true);
+      setIsOverride(responseIsOverride === true);
       setPreferences(prev => ({ ...prev, ...response }));
       setWhitelistText(response.whitelist.join('\n'));
       setBlacklistText(response.blacklist.join('\n'));
@@ -418,6 +422,8 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
       });
       setPreferences(prefs);
       setUsingDefaults(false);
+      // A save on a source creates (or updates) its override (#5729).
+      if (currentSourceId) setIsOverride(true);
       logger.info('Notification preferences saved');
       showToast(t('notifications.preferences_saved'), 'success');
     } catch (error) {
@@ -630,6 +636,13 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
       />
       <div className={sectionNavLayout.body}>
 
+      {/* Mesh-wide default + this source's override state (#5729). */}
+      <NotificationScopePanel
+        sourceId={currentSourceId ?? null}
+        isOverride={isOverride}
+        onChanged={() => { void loadPreferences(); }}
+      />
+
       {usingDefaults && currentSourceId && (
         <p
           className={styles.defaultsNotice}
@@ -637,7 +650,7 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
           style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', margin: '0 0 16px', padding: '10px 12px', borderRadius: '6px', fontSize: '14px' }}
         >
           <UiIcon name="info" size={16} />
-          <span>{t(!caps.dm ? 'notifications.using_defaults_notice_no_dm' : isMeshCore ? 'notifications.using_defaults_notice_meshcore' : 'notifications.using_defaults_notice')}</span>
+          <span>{t(!caps.dm ? 'notifications.using_defaults_notice_no_dm' : caps.dm && !caps.channels ? 'notifications.using_defaults_notice_dm_only' : isMeshCore ? 'notifications.using_defaults_notice_meshcore' : 'notifications.using_defaults_notice')}</span>
         </p>
       )}
 
@@ -818,9 +831,9 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
                   />
                   <span style={{ fontWeight: '500' }}><UiIcon name="sparkles" /> {t('notifications.new_nodes')}</span>
                 </label>
-                {caps.newNodeNote === 'repeater_learning' && (
+                {caps.newNodeNote && (
                   <div className={styles.muted} style={{ fontSize: '12px', marginTop: '6px' }}>
-                    {t('notifications.new_nodes_repeater_note', {
+                    {t(caps.newNodeNote === 'feed_learning' ? 'notifications.new_nodes_feed_note' : caps.newNodeNote === 'reticulum_learning' ? 'notifications.new_nodes_reticulum_note' : 'notifications.new_nodes_repeater_note', {
                       hours: NEW_NODE_LEARN_HOURS,
                       cap: NEW_NODE_CAP_PER_HOUR,
                     })}
@@ -830,7 +843,7 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
               ) : null}
               {caps.unsupportedHint && (
               <div className={styles.muted} style={{ fontSize: '12px', marginBottom: '16px' }}>
-                {t(caps.unsupportedHint === 'ingest' ? 'notifications.ingest_unsupported_hint' : 'notifications.repeater_unsupported_hint')}
+                {t(caps.unsupportedHint === 'ingest' ? 'notifications.ingest_unsupported_hint_feed' : caps.unsupportedHint === 'reticulum' ? 'notifications.reticulum_unsupported_hint' : 'notifications.repeater_unsupported_hint')}
               </div>
               )}
 
@@ -1016,6 +1029,10 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
               </div>
               )}
 
+              {/* Inactive-node, low-battery and monitored-node picker: sources with
+                  node health only (Reticulum has none). */}
+              {caps.nodeMonitoring && (
+              <>
               {/* Inactive Node Notifications */}
               <div className={styles.row} style={{
                 padding: '12px',
@@ -1255,6 +1272,8 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
                   </div>
                 )}
               </div>
+              </>
+              )}
 
               {/* Server Events Notifications */}
               <div className={styles.row} style={{
@@ -1301,6 +1320,12 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({ isAdmin, meshcoreDe
                         <>
                           <li>{t('notifications.server_events_disconnect')}</li>
                           <li>{t('notifications.server_events_reconnect')}</li>
+                        </>
+                      )}
+                      {caps.connectionEvents === 'bridge' && (
+                        <>
+                          <li>{t('notifications.server_events_disconnect_bridge')}</li>
+                          <li>{t('notifications.server_events_reconnect_bridge')}</li>
                         </>
                       )}
                       {caps.connectionEvents === 'broker' && (

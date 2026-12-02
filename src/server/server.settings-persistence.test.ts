@@ -190,6 +190,7 @@ function validTestValue(key: string, suffix = ''): string {
     telemetryCustomOrder: JSON.stringify(['temperature', 'humidity']),
     dashboardWidgets: JSON.stringify([]),
     dashboardChartYRange: JSON.stringify({ '!abcd1234-voltage': { min: 3, max: 4.2 } }),
+    walkaboutSnrBands: '-2,-8,-15',
     autoAnnounceSchedule: JSON.stringify({ start: '08:00', end: '18:00' }),
     autoAnnounceNodeInfoChannels: '0',
     autoDeleteByDistanceIntervalHours: '24',
@@ -242,6 +243,20 @@ function validTestValue(key: string, suffix = ''): string {
     // Reliable PKI (#5691): enums, INVALID_RELIABLE_PKI_MODE otherwise.
     reliablePkiMode: 'asNeeded',
     reliablePkiSourceMode: 'off',
+    // Node-name anti-spam (#6382): strict booleans, a JSON pattern list that
+    // RE2 compiles, and a placeholder of at most 24 bytes.
+    nodeNameSanitizeEnabled: 'true',
+    nodeNameSanitizeBuiltins: 'false',
+    nodeNameSanitizeCustomPatterns: '["spam.example"]',
+    nodeNameSanitizePlaceholder: '[x]',
+    // Public-instance mode (#5156): booleans stored as '1'/'0'.
+    publicInstanceModeEnabled: '1',
+    publicInstanceHideLongNames: '0',
+    publicInstanceHidePublicKeys: '0',
+    publicInstanceRoundTimestamps: '0',
+    publicInstanceHideMessageText: '0',
+    // Anonymous-send opt-in (#6499)
+    allowAnonymousSend: '1',
   };
 
   if (key in VALID_VALUES) {
@@ -580,12 +595,24 @@ describe('Settings Persistence', () => {
         // at runtime by the public GET /api/privacy/links endpoint rather than
         // through SettingsContext.
         'privacyPolicyUrl', 'termsOfServiceUrl', 'contactUrl',
+        // Public-instance mode (#5156 Phase 1) — loaded directly by SettingsTab
+        // into its own initial* snapshots (admin-only fields, no global hook).
+        // Read server-side by publicInstanceConfig.
+        'publicInstanceModeEnabled', 'publicInstanceHideLongNames',
+        'publicInstanceHidePublicKeys', 'publicInstanceRoundTimestamps',
+        'publicInstanceHideMessageText',
+        // Anonymous-send opt-in (#6499) — loaded directly by SettingsTab.
+        'allowAnonymousSend',
         // Coverage Report retention window (#5277 P1 WP2) — loaded directly by
         // SettingsTab into its own initial* snapshot (GLOBAL_ONLY_SETTINGS_KEYS,
         // settings:write-gated field, no SettingsContext hook), same pattern as
         // adminRetryAttempts above. Read server-side only by
         // coverageRetentionService via the bare-key getSettingAsync.
         'coverage_retention_days',
+        // Direct RF Contacts retention window (#6210) — same pattern as
+        // coverage_retention_days above; read server-side only by
+        // directRfContactsRetentionService.
+        'direct_rf_contacts_retention_days',
         // Likely-aircraft detection (#5364/#5365 Phase 1 WP5) — loaded
         // directly by SettingsTab into its own initial* snapshot (per-source,
         // no SettingsContext hook), same Category C pattern as
@@ -613,6 +640,9 @@ describe('Settings Persistence', () => {
         'mqttRootDirectoryRefreshEnabled',
         // OpenSky credentials (#5877), same pattern.
         'adsb_opensky_client_id', 'adsb_opensky_client_secret',
+        // Open-Meteo solar options (#6523) — same Category C pattern; read
+        // server-side by openMeteoSolarService.
+        'solarMonitoringGridSize', 'solarMonitoringRefreshHours', 'solar_open_meteo_api_token',
         // Virtual Node message replay (#6160) — loaded directly by SettingsTab
         // into its own initial* snapshot (global, settings:write-gated, no
         // SettingsContext hook), same Category C pattern as ductingOverlayEnabled

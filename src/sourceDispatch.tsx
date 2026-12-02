@@ -20,6 +20,7 @@ import { WebSocketProvider } from './contexts/WebSocketContext';
 import { SourceProvider } from './contexts/SourceContext';
 import type { MeshCoreView } from './components/MeshCore/meshCoreViewAccess';
 import type { ReticulumView } from './types/reticulum';
+import { isMeshCoreMqttFedSourceType } from './utils/meshcoreSourceTypes.js';
 
 /**
  * The page components, passed in by each layout. They are not declared here:
@@ -62,7 +63,7 @@ export function renderSourceApp(
   // ~20 device endpoints the route guard refuses for it) and rather than
   // falling through to the Meshtastic <App /> shell below, which is what it did
   // before #5096 and why it showed Meshtastic tabs for a MeshCore source.
-  if (source?.type === 'meshcore_mqtt') {
+  if (isMeshCoreMqttFedSourceType(source?.type)) {
     return (
       <SourceProvider sourceId={sourceId} sourceName={source.name} sourceType={source.type}>
         <WebSocketProvider>

@@ -46,6 +46,7 @@ import {
   purgeLegacyNodeDisplayLocal,
 } from '../utils/nodeDisplayStorage';
 import type { MapStyle } from '../server/services/mapStyleService.js';
+import { isMeshCoreMqttFedSourceType } from '../utils/meshcoreSourceTypes.js';
 
 // #4412 Phase 3 (WP2): one-time purge of the legacy un-namespaced Node
 // Display localStorage keys, so a stale global value from before the
@@ -60,12 +61,16 @@ export type { IconStyle } from './IconStyleContext';
 export interface MutedChannel {
   channelId: number;
   muteUntil: number | null;
+  /** #6490: MeshCore mention alerts still get through. */
+  allowMentions?: boolean;
 }
 
 /** A per-DM mute rule keyed by remote node UUID. muteUntil = null means indefinite. */
 export interface MutedDM {
   nodeUuid: string;
   muteUntil: number | null;
+  /** #6490: MeshCore mention alerts still get through (rooms). */
+  allowMentions?: boolean;
 }
 
 export type DistanceUnit = 'km' | 'mi';
@@ -219,10 +224,6 @@ interface SettingsContextType {
   setActiveMapStyleId: (id: string | null) => Promise<void>;
   loadMapStyles: () => Promise<void>;
   solarMonitoringEnabled: boolean;
-  solarMonitoringLatitude: number;
-  solarMonitoringLongitude: number;
-  solarMonitoringAzimuth: number;
-  solarMonitoringDeclination: number;
   enableAudioNotifications: boolean;
   /** Global toggle: fetch & render OpenGraph link preview cards for URLs in messages. */
   linkPreviewsEnabled: boolean;
@@ -288,10 +289,6 @@ interface SettingsContextType {
   updateCustomTileset: (id: string, updates: Partial<Omit<CustomTileset, 'id' | 'createdAt' | 'updatedAt'>>) => Promise<void>;
   deleteCustomTileset: (id: string) => Promise<void>;
   setSolarMonitoringEnabled: (enabled: boolean) => void;
-  setSolarMonitoringLatitude: (latitude: number) => void;
-  setSolarMonitoringLongitude: (longitude: number) => void;
-  setSolarMonitoringAzimuth: (azimuth: number) => void;
-  setSolarMonitoringDeclination: (declination: number) => void;
   setEnableAudioNotifications: (enabled: boolean) => void;
   setLinkPreviewsEnabled: (enabled: boolean) => void;
   setDiscardInvalidPositions: (enabled: boolean) => void;
@@ -299,9 +296,9 @@ interface SettingsContextType {
   setMeshcoreChannelRetryEnabled: (enabled: boolean) => void;
   mutedChannels: MutedChannel[];
   mutedDMs: MutedDM[];
-  muteChannel: (channelId: number, muteUntil: number | null) => Promise<void>;
+  muteChannel: (channelId: number, muteUntil: number | null, allowMentions?: boolean) => Promise<void>;
   unmuteChannel: (channelId: number) => Promise<void>;
-  muteDM: (nodeUuid: string, muteUntil: number | null) => Promise<void>;
+  muteDM: (nodeUuid: string, muteUntil: number | null, allowMentions?: boolean) => Promise<void>;
   unmuteDM: (nodeUuid: string) => Promise<void>;
   isChannelMuted: (channelId: number) => boolean;
   isDMMuted: (nodeUuid: string) => boolean;
@@ -701,10 +698,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
 
   // Solar monitoring settings are database-only, not persisted in localStorage
   const [solarMonitoringEnabled, setSolarMonitoringEnabledState] = useState<boolean>(false);
-  const [solarMonitoringLatitude, setSolarMonitoringLatitudeState] = useState<number>(0);
-  const [solarMonitoringLongitude, setSolarMonitoringLongitudeState] = useState<number>(0);
-  const [solarMonitoringAzimuth, setSolarMonitoringAzimuthState] = useState<number>(0);
-  const [solarMonitoringDeclination, setSolarMonitoringDeclinationState] = useState<number>(30);
 
   // Audio notification setting - localStorage only
   const [enableAudioNotifications, setEnableAudioNotificationsState] = useState<boolean>(() => {
@@ -1222,22 +1215,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
     setSolarMonitoringEnabledState(enabled);
   }, []);
 
-  const setSolarMonitoringLatitude = React.useCallback((latitude: number) => {
-    setSolarMonitoringLatitudeState(latitude);
-  }, []);
-
-  const setSolarMonitoringLongitude = React.useCallback((longitude: number) => {
-    setSolarMonitoringLongitudeState(longitude);
-  }, []);
-
-  const setSolarMonitoringAzimuth = React.useCallback((azimuth: number) => {
-    setSolarMonitoringAzimuthState(azimuth);
-  }, []);
-
-  const setSolarMonitoringDeclination = React.useCallback((declination: number) => {
-    setSolarMonitoringDeclinationState(declination);
-  }, []);
-
   const setEnableAudioNotifications = React.useCallback((enabled: boolean) => {
     setEnableAudioNotificationsState(enabled);
     localStorage.setItem('enableAudioNotifications', enabled.toString());
@@ -1283,7 +1260,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
   // a non-Meshtastic source; this check stays as a second guard for a view
   // whose source type the server could not resolve.
   const muteScopeIsMeshtastic = sourceType !== 'meshcore'
-    && sourceType !== 'meshcore_mqtt'
+    && !isMeshCoreMqttFedSourceType(sourceType)
     && sourceType !== 'reticulum';
 
   const fetchNotificationPrefs = useCallback(async (): Promise<Record<string, unknown>> => {
@@ -1330,10 +1307,10 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
     });
   }, [sourceId]);
 
-  const muteChannel = useCallback(async (channelId: number, muteUntil: number | null) => {
+  const muteChannel = useCallback(async (channelId: number, muteUntil: number | null, allowMentions?: boolean) => {
     const next = [
       ...mutedChannels.filter(r => r.channelId !== channelId),
-      { channelId, muteUntil },
+      { channelId, muteUntil, ...(allowMentions ? { allowMentions: true } : {}) },
     ];
     setMutedChannels(next);
     try {
@@ -1355,10 +1332,10 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
     }
   }, [mutedChannels, saveMutePreferences]);
 
-  const muteDM = useCallback(async (nodeUuid: string, muteUntil: number | null) => {
+  const muteDM = useCallback(async (nodeUuid: string, muteUntil: number | null, allowMentions?: boolean) => {
     const next = [
       ...mutedDMs.filter(r => r.nodeUuid !== nodeUuid),
-      { nodeUuid, muteUntil },
+      { nodeUuid, muteUntil, ...(allowMentions ? { allowMentions: true } : {}) },
     ];
     setMutedDMs(next);
     try {
@@ -2029,34 +2006,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
             setSolarMonitoringEnabledState(enabled);
           }
 
-          if (settings.solarMonitoringLatitude !== undefined) {
-            const latitude = parseFloat(settings.solarMonitoringLatitude);
-            if (!isNaN(latitude)) {
-              setSolarMonitoringLatitudeState(latitude);
-            }
-          }
-
-          if (settings.solarMonitoringLongitude !== undefined) {
-            const longitude = parseFloat(settings.solarMonitoringLongitude);
-            if (!isNaN(longitude)) {
-              setSolarMonitoringLongitudeState(longitude);
-            }
-          }
-
-          if (settings.solarMonitoringAzimuth !== undefined) {
-            const azimuth = parseInt(settings.solarMonitoringAzimuth);
-            if (!isNaN(azimuth)) {
-              setSolarMonitoringAzimuthState(azimuth);
-            }
-          }
-
-          if (settings.solarMonitoringDeclination !== undefined) {
-            const declination = parseInt(settings.solarMonitoringDeclination);
-            if (!isNaN(declination)) {
-              setSolarMonitoringDeclinationState(declination);
-            }
-          }
-
           // Load custom tilesets (database-only, no localStorage)
           if (settings.customTilesets) {
             try {
@@ -2235,10 +2184,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
     noIndexEnabled,
     meshcoreChannelRetryEnabled,
     solarMonitoringEnabled,
-    solarMonitoringLatitude,
-    solarMonitoringLongitude,
-    solarMonitoringAzimuth,
-    solarMonitoringDeclination,
     enableAudioNotifications,
     nodeDimmingEnabled,
     nodeDimmingStartHours,
@@ -2294,10 +2239,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
     setNoIndexEnabled,
     setMeshcoreChannelRetryEnabled,
     setSolarMonitoringEnabled,
-    setSolarMonitoringLatitude,
-    setSolarMonitoringLongitude,
-    setSolarMonitoringAzimuth,
-    setSolarMonitoringDeclination,
     setEnableAudioNotifications,
     mutedChannels,
     mutedDMs,
@@ -2367,10 +2308,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
     noIndexEnabled,
     meshcoreChannelRetryEnabled,
     solarMonitoringEnabled,
-    solarMonitoringLatitude,
-    solarMonitoringLongitude,
-    solarMonitoringAzimuth,
-    solarMonitoringDeclination,
     enableAudioNotifications,
     nodeDimmingEnabled,
     nodeDimmingStartHours,
@@ -2425,10 +2362,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({ children, ba
     setNoIndexEnabled,
     setMeshcoreChannelRetryEnabled,
     setSolarMonitoringEnabled,
-    setSolarMonitoringLatitude,
-    setSolarMonitoringLongitude,
-    setSolarMonitoringAzimuth,
-    setSolarMonitoringDeclination,
     setEnableAudioNotifications,
     mutedChannels,
     mutedDMs,
@@ -2552,10 +2485,6 @@ export const useSolarSettings = () => {
   const s = useSettings();
   return {
     solarMonitoringEnabled: s.solarMonitoringEnabled, setSolarMonitoringEnabled: s.setSolarMonitoringEnabled,
-    solarMonitoringLatitude: s.solarMonitoringLatitude, setSolarMonitoringLatitude: s.setSolarMonitoringLatitude,
-    solarMonitoringLongitude: s.solarMonitoringLongitude, setSolarMonitoringLongitude: s.setSolarMonitoringLongitude,
-    solarMonitoringAzimuth: s.solarMonitoringAzimuth, setSolarMonitoringAzimuth: s.setSolarMonitoringAzimuth,
-    solarMonitoringDeclination: s.solarMonitoringDeclination, setSolarMonitoringDeclination: s.setSolarMonitoringDeclination,
   };
 };
 
@@ -2569,6 +2498,7 @@ export const useOptionalChannelMuteSettings = () => {
   const context = useContext(SettingsContext);
   if (context === undefined) return null;
   return {
+    mutedChannels: context.mutedChannels,
     isChannelMuted: context.isChannelMuted,
     muteChannel: context.muteChannel,
     unmuteChannel: context.unmuteChannel,
@@ -2590,6 +2520,7 @@ export const useOptionalMuteSettings = () => {
     isChannelMuted: context.isChannelMuted,
     muteChannel: context.muteChannel,
     unmuteChannel: context.unmuteChannel,
+    mutedDMs: context.mutedDMs,
     isDMMuted: context.isDMMuted,
     muteDM: context.muteDM,
     unmuteDM: context.unmuteDM,

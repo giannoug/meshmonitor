@@ -122,6 +122,22 @@ Running a public MeshMonitor instance? We'd love to feature it! **[File an issue
 
 ---
 
+### AlsaMesh
+- **URL**: [telco.freeboxos.fr](https://telco.freeboxos.fr/)
+- **Network**: [AlsaMesh](https://alsamesh.org/)
+- **Location**: Alsace (eastern France), Germany and Switzerland
+- **Description**: Meshtastic network on LongFast in eastern France (Alsace), Germany and Switzerland.
+
+---
+
+### MeshRadio Online
+- **URL**: [meshtastic.meshradio.online](https://meshtastic.meshradio.online/)
+- **Network**: MeshRadio Online
+- **Location**: Novorossiysk, Russia
+- **Description**: Meshtastic monitor tracking local LongFast activity and node telemetry.
+
+---
+
 ## About the Site Gallery
 
 The Site Gallery showcases MeshMonitor instances that are publicly accessible. These sites demonstrate:

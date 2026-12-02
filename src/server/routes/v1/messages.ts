@@ -68,7 +68,7 @@ const router = express.Router({ mergeParams: true });
  * - since: number - Unix timestamp to filter messages after this time
  * - limit: number - Max number of records to return (default: 100)
  */
-router.get('/', async (req: Request, res: Response) => {
+export async function listMessagesV1(req: Request, res: Response) {
   try {
     const { channel, fromNodeId, toNodeId, since, limit } = req.query;
     const sourceIdStr = requireScopedSourceId(req, res);
@@ -131,7 +131,8 @@ router.get('/', async (req: Request, res: Response) => {
     let messages;
 
     if (channelNum !== undefined) {
-      messages = await databaseService.messages.getMessagesByChannel(channelNum, maxLimit, 0, sourceIdStr);
+      // `since` applies here too: it used to be dropped whenever `channel` was set.
+      messages = await databaseService.messages.getMessagesByChannel(channelNum, maxLimit, 0, sourceIdStr, sinceTimestamp);
     } else if (sinceTimestamp) {
       messages = await databaseService.messages.getMessagesAfterTimestamp(sinceTimestamp, sourceIdStr);
       messages = messages.slice(0, maxLimit);
@@ -168,7 +169,8 @@ router.get('/', async (req: Request, res: Response) => {
       message: 'Failed to retrieve messages'
     });
   }
-});
+}
+router.get('/', listMessagesV1);
 
 /**
  * GET /api/v1/messages/search
@@ -185,7 +187,7 @@ router.get('/', async (req: Request, res: Response) => {
  * - limit: number - Max results to return (default: 50, max: 100)
  * - offset: number - Offset for pagination (default: 0)
  */
-router.get('/search', async (req: Request, res: Response) => {
+export async function searchMessagesV1(req: Request, res: Response) {
   try {
     const user = (req as any).user;
     const searchSourceId = requireScopedSourceId(req, res);
@@ -220,7 +222,8 @@ router.get('/search', async (req: Request, res: Response) => {
       message: 'Failed to search messages'
     });
   }
-});
+}
+router.get('/search', searchMessagesV1);
 
 /**
  * GET /api/v1/messages/:messageId
@@ -363,9 +366,12 @@ async function sendMeshCoreMessage(req: Request, res: Response, sourceId: string
     if (target.kind === 'refused') return fail(res, target.status, target.code, target.message);
     if (target.kind !== 'meshcore') return fail(res, 400, 'SOURCE_NOT_MESHCORE', 'Source is not a MeshCore source');
     const manager = target.manager;
+    const channelCap = meshcoreMessageByteCap({ isDm: false, nodeName: manager.getLocalNode()?.name });
     if (!toPublicKey) {
-      const channelCap = meshcoreMessageByteCap({ isDm: false, nodeName: manager.getLocalNode()?.name });
-      if (byteLen > channelCap) return tooLarge(channelCap);
+      // A senderName string skips the node-name cap: the name has its own raw
+      // cap, checked below. "No override" is re-held to this cap after the
+      // decision (#6341 P4).
+      if (typeof senderName !== 'string' && byteLen > channelCap) return tooLarge(channelCap);
     }
     if (manager.isReceiveOnly()) return fail(res, 409, 'TX_DISABLED', 'Transmit is disabled on this source');
     if (!manager.isConnected()) return fail(res, 503, 'SOURCE_NOT_CONNECTED', 'MeshCore source is not connected');
@@ -391,6 +397,7 @@ async function sendMeshCoreMessage(req: Request, res: Response, sourceId: string
       }
       return fail(res, nameDecision.status, nameDecision.code, nameDecision.message);
     }
+    if (nameDecision.kind === 'none' && !toPublicKey && byteLen > channelCap) return tooLarge(channelCap);
     if (nameDecision.kind === 'override') {
       const rawCap = meshcoreChannelTextCap(nameDecision.name, { raw: true });
       if (byteLen > rawCap) return tooLarge(rawCap);
@@ -454,6 +461,40 @@ async function sendMeshCoreMessage(req: Request, res: Response, sourceId: string
 }
 
 /**
+ * Audit a v1 send. Fire-and-forget and text-free, same shape as
+ * POST /api/messages/send (`via: 'v1'`). A failed write never fails the
+ * response: the radio already transmitted, and a 500 would invite a retry.
+ */
+function auditV1Send(
+  req: Request,
+  info: { sourceId: string; destinationNum: number | undefined; meshChannel: number; replyId: number | undefined; tapback?: boolean },
+): void {
+  try {
+    databaseService
+      .auditLogAsync(
+        req.user?.id ?? null,
+        'message_sent',
+        'messages',
+        JSON.stringify({
+          sourceId: info.sourceId,
+          kind: info.destinationNum ? 'dm' : 'channel',
+          channel: info.meshChannel,
+          destination: info.destinationNum
+            ? `!${(info.destinationNum >>> 0).toString(16).padStart(8, '0')}`
+            : null,
+          replyId: info.replyId ?? null,
+          tapback: info.tapback === true,
+          via: 'v1',
+        }),
+        req.ip || null
+      )
+      .catch((err: unknown) => logger.error('[Messages] v1 send audit write failed:', err));
+  } catch (err) {
+    logger.error('[Messages] v1 send audit write failed:', err);
+  }
+}
+
+/**
  * POST /api/v1/messages
  * Send a new message to a channel or directly to a node
  *
@@ -462,6 +503,8 @@ async function sendMeshCoreMessage(req: Request, res: Response, sourceId: string
  * - channel: number (optional) - Channel number (0-7) to send to
  * - toNodeId: string (optional) - Node ID (e.g., "!a1b2c3d4") for direct message
  * - replyId: number (optional) - Request ID of message being replied to
+ * - emoji: 0 | 1 (optional, Meshtastic only) - 1 sends the text as a tapback
+ *   (emoji reaction) to `replyId` instead of an ordinary reply (#6636)
  *
  * Notes:
  * - Either channel OR toNodeId must be provided, not both
@@ -479,11 +522,14 @@ async function sendMeshCoreMessage(req: Request, res: Response, sourceId: string
  */
 router.post('/', messageLimiter, async (req: Request, res: Response) => {
   try {
-    const { text, channel, toNodeId, replyId } = req.body;
+    const { text, channel, toNodeId, replyId, emoji } = req.body;
     // Scope priority: path (:sourceId) → query → body.sourceId.
     const msgSourceId = requireScopedSourceId(req, res);
     if (!msgSourceId) return;
     if (isMeshCoreSource(req)) {
+      if (emoji !== undefined && emoji !== null && emoji !== 0) {
+        return fail(res, 400, 'INVALID_INPUT', 'emoji is supported on Meshtastic sources only');
+      }
       return await sendMeshCoreMessage(req, res, msgSourceId);
     }
     if (req.body?.senderName !== undefined && req.body?.senderName !== null) {
@@ -559,6 +605,15 @@ router.post('/', messageLimiter, async (req: Request, res: Response) => {
       });
     }
 
+    // Validate the tapback flag (#6636): 0 or 1, and a tapback must name the
+    // message it reacts to.
+    if (emoji !== undefined && emoji !== 0 && emoji !== 1) {
+      return fail(res, 400, 'INVALID_INPUT', 'emoji must be 0 or 1');
+    }
+    if (emoji === 1 && replyId === undefined) {
+      return fail(res, 400, 'INVALID_INPUT', 'emoji requires replyId');
+    }
+
     // Permission checks
     if (destinationNum) {
       // Direct message - check messages:write permission
@@ -596,6 +651,11 @@ router.post('/', messageLimiter, async (req: Request, res: Response) => {
     const messageBytes = encoder.encode(trimmedText);
 
     if (messageBytes.length > MAX_MESSAGE_BYTES) {
+      // A tapback is one packet; never split one into a run of replies.
+      if (emoji === 1) {
+        return fail(res, 400, 'INVALID_INPUT', `A tapback must fit in one message (${MAX_MESSAGE_BYTES} bytes)`);
+      }
+
       // Split the message into chunks
       const messageParts = activeManager.splitMessageForMeshtastic(trimmedText, MAX_MESSAGE_BYTES);
 
@@ -636,6 +696,8 @@ router.post('/', messageLimiter, async (req: Request, res: Response) => {
 
       logger.debug(`📤 v1 API: Queued ${messageParts.length} message parts (user: ${req.user?.username}, queueIds: ${queueIds.join(', ')})`);
 
+      auditV1Send(req, { sourceId: activeManager.sourceId, destinationNum, meshChannel, replyId });
+
       res.status(202).json({
         success: true,
         data: {
@@ -655,7 +717,7 @@ router.post('/', messageLimiter, async (req: Request, res: Response) => {
         meshChannel,
         destinationNum,
         replyId,
-        undefined, // emoji
+        emoji === 1 ? 1 : undefined,
         req.user?.id
       );
 
@@ -664,6 +726,8 @@ router.post('/', messageLimiter, async (req: Request, res: Response) => {
       const messageId = localNodeNum ? `${localNodeNum}_${requestId}` : requestId.toString();
 
       logger.debug(`📤 v1 API: Sent message via API token (user: ${req.user?.username}, requestId: ${requestId})`);
+
+      auditV1Send(req, { sourceId: activeManager.sourceId, destinationNum, meshChannel, replyId, tapback: emoji === 1 });
 
       res.status(201).json({
         success: true,

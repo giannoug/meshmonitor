@@ -19,6 +19,7 @@ import type { MeshMessage } from '../types/message';
 import { logger } from '../utils/logger';
 import { isTxDisabledBody } from '../utils/txDisabled';
 import { applyHomoglyphOptimization } from '../utils/homoglyph';
+import { PortNum } from '../server/constants/meshtastic.js';
 
 // Constants for emoji tapbacks
 const EMOJI_FLAG = 1; // Protobuf flag indicating this is a tapback/reaction
@@ -77,6 +78,11 @@ export function useMeshtasticMessageActions(options: MeshtasticMessageActionsOpt
   const { setError } = useUI();
   const { channels } = useChannels();
   const isMeshCoreSource = sourceType === 'meshcore';
+  // Endpoint for a text send: the MQTT-native route on an MQTT source, else the radio route (#4305).
+  const isMqtt = sourceType === 'mqtt_bridge' || sourceType === 'mqtt_broker';
+  const textSendEndpoint = isMqtt && sourceId
+    ? `${baseUrl}/api/sources/${encodeURIComponent(sourceId)}/mqtt/native/send`
+    : `${baseUrl}/api/messages/send`;
 
   const sendDirectMessage = async (destinationNodeId: string, newMessage: string, replyId?: number) => {
     if (!newMessage.trim() || connectionStatus !== 'connected') {
@@ -101,7 +107,7 @@ export function useMeshtasticMessageActions(options: MeshtasticMessageActionsOpt
       timestamp: new Date(),
       isLocalMessage: true,
       acknowledged: false,
-      portnum: 1, // Text message
+      portnum: PortNum.TEXT_MESSAGE_APP,
       replyId: replyId,
     };
 
@@ -128,7 +134,7 @@ export function useMeshtasticMessageActions(options: MeshtasticMessageActionsOpt
     setReplyingTo(null);
 
     try {
-      const response = await authFetch(`${baseUrl}/api/messages/send`, {
+      const response = await authFetch(textSendEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -213,7 +219,7 @@ export function useMeshtasticMessageActions(options: MeshtasticMessageActionsOpt
         };
       }
 
-      const response = await authFetch(`${baseUrl}/api/messages/send`, {
+      const response = await authFetch(textSendEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -370,7 +376,7 @@ export function useMeshtasticMessageActions(options: MeshtasticMessageActionsOpt
     setReplyingTo(null);
 
     try {
-      const response = await authFetch(`${baseUrl}/api/messages/send`, {
+      const response = await authFetch(textSendEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -581,7 +587,7 @@ export function useMeshtasticMessageActions(options: MeshtasticMessageActionsOpt
     try {
       // Use the same endpoint for both DMs and channel messages
       // DMs include a destination parameter, channel messages include a channel parameter
-      const endpoint = `${baseUrl}/api/messages/send`;
+      const endpoint = textSendEndpoint;
       const body = isDM
         ? { text: message.text, destination: destinationNodeId, sourceId: sourceId || undefined }
         : { text: message.text, channel: messageChannel, sourceId: sourceId || undefined };

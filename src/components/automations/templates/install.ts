@@ -7,7 +7,7 @@
  */
 import apiService from '../../../services/api';
 import { validateAutomationGraph } from '../../../types/automation';
-import type { AutomationTemplate, BuiltAutomation } from './types';
+import { isBlankParam, type AutomationTemplate, type BuiltAutomation } from './types';
 
 /** Minimal shape of a created automation row, as returned by POST /api/automations/import. */
 export interface InstalledAutomationRow {
@@ -56,6 +56,13 @@ export function prepareTemplateInstall(
   name: string,
   description: string,
 ): { list: BuiltAutomation[] } | { errors: string[] } {
+  const missing = (template.required ?? [])
+    .filter((p) => isBlankParam(values[p]))
+    .map((p) => template.params.find((f) => f.name === p)?.label ?? p);
+  if (missing.length > 0) {
+    return { errors: missing.map((label) => `${label} is required.`) };
+  }
+
   let built: BuiltAutomation | BuiltAutomation[];
   try {
     built = template.build(values);

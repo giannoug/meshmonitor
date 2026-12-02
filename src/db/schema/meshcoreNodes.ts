@@ -73,6 +73,9 @@ export const meshcoreNodesSqlite = sqliteTable('meshcore_nodes', {
   longitudeOverride: real('longitudeOverride'),
   altitudeOverride: real('altitudeOverride'),
   positionOverrideIsPrivate: integer('positionOverrideIsPrivate', { mode: 'boolean' }).default(false),
+  // Per-node Timezone Override (IANA name, #6523). Only the timezone route writes it;
+  // the automatic zone is derived from position on read and never stored.
+  timezoneOverride: text('timezoneOverride'),
 
   // Telemetry
   batteryMv: integer('batteryMv'),   // Battery voltage in millivolts
@@ -153,6 +156,12 @@ export const meshcoreNodesSqlite = sqliteTable('meshcore_nodes', {
   lastRoomPostAt: integer('lastRoomPostAt'),
   roomSyncFailureCount: integer('roomSyncFailureCount').default(0),
   roomSyncLastError: text('roomSyncLastError'),
+  // Last SUCCESSFUL room login from this source (migration 237, #6408).
+  // Non-NULL = joined: Room Sync may re-join with a blank-password ACL login.
+  lastRoomLoginOkAt: integer('lastRoomLoginOkAt'),
+  // Last "Clear stored posts & re-sync" from this source (migration 251,
+  // #6579): persisted 30-min cooldown + the one owed Room Sync login.
+  lastRoomClearAt: integer('lastRoomClearAt'),
   roomCredential: text('roomCredential'),
 
   // MeshCore per-contact forwarding route (migration 068).
@@ -207,6 +216,9 @@ export const meshcoreNodesPostgres = pgTable('meshcore_nodes', {
   longitudeOverride: pgDoublePrecision('longitudeOverride'),
   altitudeOverride: pgDoublePrecision('altitudeOverride'),
   positionOverrideIsPrivate: pgBoolean('positionOverrideIsPrivate').default(false),
+  // Per-node Timezone Override (IANA name, #6523). Only the timezone route writes it;
+  // the automatic zone is derived from position on read and never stored.
+  timezoneOverride: pgText('timezoneOverride'),
 
   batteryMv: pgInteger('batteryMv'),
   uptimeSecs: pgBigint('uptimeSecs', { mode: 'number' }),
@@ -258,6 +270,8 @@ export const meshcoreNodesPostgres = pgTable('meshcore_nodes', {
   lastRoomPostAt: pgBigint('lastRoomPostAt', { mode: 'number' }),
   roomSyncFailureCount: pgInteger('roomSyncFailureCount').default(0),
   roomSyncLastError: pgText('roomSyncLastError'),
+  lastRoomLoginOkAt: pgBigint('lastRoomLoginOkAt', { mode: 'number' }),
+  lastRoomClearAt: pgBigint('lastRoomClearAt', { mode: 'number' }),
   roomCredential: pgText('roomCredential'),
 
   outPath: pgText('out_path'),
@@ -307,6 +321,9 @@ export const meshcoreNodesMysql = mysqlTable('meshcore_nodes', {
   longitudeOverride: myDouble('longitudeOverride'),
   altitudeOverride: myDouble('altitudeOverride'),
   positionOverrideIsPrivate: myBoolean('positionOverrideIsPrivate').default(false),
+  // Per-node Timezone Override (IANA name, #6523). Only the timezone route writes it;
+  // the automatic zone is derived from position on read and never stored.
+  timezoneOverride: myVarchar('timezoneOverride', { length: 64 }),
 
   batteryMv: myInt('batteryMv'),
   uptimeSecs: myBigint('uptimeSecs', { mode: 'number' }),
@@ -358,6 +375,8 @@ export const meshcoreNodesMysql = mysqlTable('meshcore_nodes', {
   lastRoomPostAt: myBigint('lastRoomPostAt', { mode: 'number' }),
   roomSyncFailureCount: myInt('roomSyncFailureCount').default(0),
   roomSyncLastError: myVarchar('roomSyncLastError', { length: 32 }),
+  lastRoomLoginOkAt: myBigint('lastRoomLoginOkAt', { mode: 'number' }),
+  lastRoomClearAt: myBigint('lastRoomClearAt', { mode: 'number' }),
   roomCredential: myVarchar('roomCredential', { length: 1024 }),
 
   outPath: myVarchar('out_path', { length: 255 }),

@@ -180,6 +180,20 @@ import {
 import { migration as nodeIdentityMergesMigration, runMigration159Postgres, runMigration159Mysql } from '../server/migrations/159_node_identity_merges.js';
 import { migration as tracerouteTransportMechanismMigration, runMigration160Postgres, runMigration160Mysql } from '../server/migrations/160_traceroute_transport_mechanism.js';
 import { migration as userPrefsUnreadIndicatorMigration, runMigration161Postgres, runMigration161Mysql } from '../server/migrations/161_user_map_preferences_unread_indicator.js';
+import { migration as userPrefsUnreadIncludeRepliesMigration, runMigration241Postgres, runMigration241Mysql } from '../server/migrations/241_user_map_preferences_unread_include_replies.js';
+import { migration as readMessagesCompositeKeyMigration, runMigration242Postgres, runMigration242Mysql } from '../server/migrations/242_read_messages_composite_key.js';
+import { migration as dropMysqlNotifPrefsUserIdUniqueMigration, runMigration243Postgres, runMigration243Mysql } from '../server/migrations/243_drop_mysql_notif_prefs_userid_unique.js';
+import { migration as purgeShiftedSolarEstimatesMigration, runMigration244Postgres, runMigration244Mysql } from '../server/migrations/244_purge_shifted_solar_estimates.js';
+import { migration as createSolarIrradianceMigration, runMigration245Postgres, runMigration245Mysql } from '../server/migrations/245_create_solar_irradiance.js';
+import { migration as dropSolarEstimatesMigration, runMigration246Postgres, runMigration246Mysql } from '../server/migrations/246_drop_solar_estimates.js';
+import { migration as nodeTimezoneOverrideMigration, runMigration247Postgres, runMigration247Mysql } from '../server/migrations/247_add_node_timezone_override.js';
+import { migration as coverageWalkaboutMigration, runMigration248Postgres, runMigration248Mysql } from '../server/migrations/248_create_coverage_walkabout.js';
+import { migration as coverageImportsMigration, runMigration249Postgres, runMigration249Mysql } from '../server/migrations/249_create_coverage_imports.js';
+import { migration as walkaboutSessionImportIdMigration, runMigration250Postgres, runMigration250Mysql } from '../server/migrations/250_add_walkabout_session_import_id.js';
+import { migration as walkaboutSessionPositionSourceMigration, runMigration253Postgres, runMigration253Mysql } from '../server/migrations/253_add_walkabout_session_position_source.js';
+import { migration as meshcoreDmPathAttemptsMigration, runMigration254Postgres, runMigration254Mysql } from '../server/migrations/254_add_meshcore_dm_path_attempts.js';
+import { migration as meshcoreRoomClearAtMigration, runMigration251Postgres, runMigration251Mysql } from '../server/migrations/251_add_meshcore_room_clear_at.js';
+import { migration as batteryChemistryOverridesMigration, runMigration252Postgres, runMigration252Mysql } from '../server/migrations/252_battery_chemistry_overrides.js';
 import { migration as privacyDocumentsMigration, runMigration162Postgres, runMigration162Mysql } from '../server/migrations/162_privacy_documents.js';
 import { migration as meshcoreSnrRealMigration, runMigration163Postgres, runMigration163Mysql } from '../server/migrations/163_meshcore_snr_real.js';
 import { migration as spreadNodesPrefMigration, runMigration164Postgres, runMigration164Mysql } from '../server/migrations/164_user_map_preferences_spread_nodes.js';
@@ -249,10 +263,18 @@ import { migration as meshcoreNodeSecurityFlagsMigration, runMigration227Postgre
 import { migration as addNotificationTextMaxMigration, runMigration229Postgres, runMigration229Mysql } from '../server/migrations/229_add_notification_text_max.js';
 import { migration as addMeshcoreMessageSenderNameOverrideMigration, runMigration231Postgres, runMigration231Mysql } from '../server/migrations/231_add_meshcore_message_sender_name_override.js';
 import { migration as addNotifyOnAutoTraceMigration, runMigration232Postgres, runMigration232Mysql } from '../server/migrations/232_add_notify_on_auto_trace.js';
-import { migration as addUserPreferencesMigration, runMigration233Postgres, runMigration233Mysql } from '../server/migrations/233_add_user_preferences.js';
-import { migration as addNotifyOnReplyMigration, runMigration234Postgres, runMigration234Mysql } from '../server/migrations/234_add_notify_on_reply.js';
+import { migration as createDirectRfContactsMigration, runMigration233Postgres, runMigration233Mysql } from '../server/migrations/233_create_direct_rf_contacts.js';
+import { migration as addNodeMqttConsentMigration, runMigration234Postgres, runMigration234Mysql } from '../server/migrations/234_add_node_mqtt_consent.js';
+import { migration as unifiedNotificationScopeMigration, runMigration235Postgres, runMigration235Mysql } from '../server/migrations/235_unified_notification_scope.js';
+import { migration as createMqttNativeIdentitiesMigration, runMigration236Postgres, runMigration236Mysql } from '../server/migrations/236_create_mqtt_native_identities.js';
+import { migration as meshcoreRoomLoginOkAtMigration, runMigration237Postgres, runMigration237Mysql } from '../server/migrations/237_add_meshcore_room_login_ok_at.js';
+import { migration as meshcoreCompanionDefaultHeartbeatMigration, runMigration238Postgres, runMigration238Mysql } from '../server/migrations/238_meshcore_companion_default_heartbeat.js';
+import { migration as isAutomationFlagMigration, runMigration239Postgres, runMigration239Mysql } from '../server/migrations/239_add_is_automation_flag.js';
+import { migration as scriptSecretsMigration, runMigration240Postgres, runMigration240Mysql } from '../server/migrations/240_add_script_secrets.js';
 import { migration as refileMeshcoreMqttSlotChannelsMigration, runMigration228Postgres, runMigration228Mysql } from '../server/migrations/228_refile_meshcore_mqtt_slot_channels.js';
 import { migration as meshcoreNeighborWatchMigration, runMigration230Postgres, runMigration230Mysql } from '../server/migrations/230_add_meshcore_neighbor_watch.js';
+import { migration as addUserPreferencesMigration, runMigration255Postgres, runMigration255Mysql } from '../server/migrations/255_add_user_preferences.js';
+import { migration as addNotifyOnReplyMigration, runMigration256Postgres, runMigration256Mysql } from '../server/migrations/256_add_notify_on_reply.js';
 
 // =====================================================================
 // Registry
@@ -3745,29 +3767,344 @@ registry.register({
 });
 
 // ---------------------------------------------------------------------------
-// Migration 233: user_preferences (#6365). Per-user key/value store for the
-// Workspace layout. GLOBAL per user (no sourceId); cascades with the user.
+// Migration 233: `direct_rf_contacts` (#6210). PER-SOURCE. Daily rollup of
+// the nodes each source's own radio heard at zero hops over RF (not MQTT).
 // ---------------------------------------------------------------------------
 
 registry.register({
   number: 233,
-  name: 'add_user_preferences',
-  settingsKey: 'migration_233_add_user_preferences',
-  sqlite: (db) => addUserPreferencesMigration.up(db),
+  name: 'create_direct_rf_contacts',
+  settingsKey: 'migration_233_create_direct_rf_contacts',
+  sqlite: (db) => createDirectRfContactsMigration.up(db),
   postgres: (client) => runMigration233Postgres(client),
   mysql: (pool) => runMigration233Mysql(pool),
 });
 
 // ---------------------------------------------------------------------------
-// Migration 234: notify_on_reply (#6365). PER-SOURCE (user_notification_preferences
-// row). Opt-in push for a reply to one of the source's own Meshtastic messages.
+// Migration 234: MQTT consent columns on `nodes` (#5156). PER-SOURCE (nodes
+// is keyed by nodeNum + sourceId). Feeds the opt-in anonymous-viewer filter.
 // ---------------------------------------------------------------------------
 
 registry.register({
   number: 234,
-  name: 'add_notify_on_reply',
-  settingsKey: 'migration_234_add_notify_on_reply',
-  sqlite: (db) => addNotifyOnReplyMigration.up(db),
+  name: 'add_node_mqtt_consent',
+  settingsKey: 'migration_234_add_node_mqtt_consent',
+  sqlite: (db) => addNodeMqttConsentMigration.up(db),
   postgres: (client) => runMigration234Postgres(client),
   mysql: (pool) => runMigration234Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 235: mesh-wide notification settings (#5729). Adds the mesh-wide
+// row's push source list, and collapses push subscriptions to one row per
+// (user, browser endpoint). Per-source preference rows stay as overrides.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 235,
+  name: 'unified_notification_scope',
+  settingsKey: 'migration_235_unified_notification_scope',
+  sqlite: (db) => unifiedNotificationScopeMigration.up(db),
+  postgres: (client) => runMigration235Postgres(client),
+  mysql: (pool) => runMigration235Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 236: `mqtt_native_identities` (#4305). PER-SOURCE. The generated
+// Meshtastic identity (node num + X25519 keypair, private key sealed) of an
+// MQTT source that sends with no radio, plus its persisted send state.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 236,
+  name: 'create_mqtt_native_identities',
+  settingsKey: 'migration_236_create_mqtt_native_identities',
+  sqlite: (db) => createMqttNativeIdentitiesMigration.up(db),
+  postgres: (client) => runMigration236Postgres(client),
+  mysql: (pool) => runMigration236Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 237: `meshcore_nodes.lastRoomLoginOkAt` (#6408). Epoch ms of the
+// last SUCCESSFUL room login from this source. Non-NULL means "joined", which
+// lets Room Sync re-join with a blank-password ACL login. Stores no secret.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 237,
+  name: 'add_meshcore_room_login_ok_at',
+  settingsKey: 'migration_237_add_meshcore_room_login_ok_at',
+  sqlite: (db) => meshcoreRoomLoginOkAtMigration.up(db),
+  postgres: (client) => runMigration237Postgres(client),
+  mysql: (pool) => runMigration237Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 238: one-time default heartbeat (60 s) for existing MeshCore
+// Companion sources whose stored config has no `heartbeatIntervalSeconds`
+// (#6437). Explicit values and Repeaters are untouched. Local probe, no RF.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 238,
+  name: 'meshcore_companion_default_heartbeat',
+  settingsKey: 'migration_238_meshcore_companion_default_heartbeat',
+  sqlite: (db) => meshcoreCompanionDefaultHeartbeatMigration.up(db),
+  postgres: (client) => runMigration238Postgres(client),
+  mysql: (pool) => runMigration238Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 239: Meshtastic `is_automation` flag (Data.bitfield bit 2, #6449)
+// on `messages.isAutomation` and `packet_log.is_automation`. Nullable; NULL
+// means the bitfield was absent on the wire. Existing rows keep NULL.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 239,
+  name: 'add_is_automation_flag',
+  settingsKey: 'migration_239_add_is_automation_flag',
+  sqlite: (db) => isAutomationFlagMigration.up(db),
+  postgres: (client) => runMigration239Postgres(client),
+  mysql: (pool) => runMigration239Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 240: `script_secrets` — named values (API keys) handed to user
+// scripts as environment variables. Global (no sourceId); values are
+// AES-256-GCM envelopes keyed from SESSION_SECRET.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 240,
+  name: 'add_script_secrets',
+  settingsKey: 'migration_240_add_script_secrets',
+  sqlite: (db) => scriptSecretsMigration.up(db),
+  postgres: (client) => runMigration240Postgres(client),
+  mysql: (pool) => runMigration240Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 241: `user_map_preferences.unread_include_replies` (#5254) —
+// per-user opt-in for the source badge to count channel replies/tapbacks to
+// the source's own messages. Default FALSE.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 241,
+  name: 'user_map_preferences_unread_include_replies',
+  settingsKey: 'migration_241_user_map_preferences_unread_include_replies',
+  sqlite: (db) => userPrefsUnreadIncludeRepliesMigration.up(db),
+  postgres: (client) => runMigration241Postgres(client),
+  mysql: (pool) => runMigration241Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 242: SQLite `read_messages` keyed by (message_id, user_id) (#6505)
+// so one user's read row no longer blocks every other user's. PG/MySQL no-op.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 242,
+  name: 'read_messages_composite_key',
+  settingsKey: 'migration_242_read_messages_composite_key',
+  sqlite: (db) => readMessagesCompositeKeyMigration.up(db),
+  postgres: (client) => runMigration242Postgres(client),
+  mysql: (pool) => runMigration242Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 243: MySQL-only. Drop the baseline's single-column UNIQUE on
+// `user_notification_preferences.userId` (named `userId`, missed by 051), which
+// capped each user at one preference row across all sources.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 243,
+  name: 'drop_mysql_notif_prefs_userid_unique',
+  settingsKey: 'migration_243_drop_mysql_notif_prefs_userid_unique',
+  sqlite: (db) => dropMysqlNotifPrefsUserIdUniqueMigration.up(db),
+  postgres: (client) => runMigration243Postgres(client),
+  mysql: (pool) => runMigration243Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 244: purge forecast.solar estimates stored with the container-TZ
+// parse bug (#6523). The next hourly fetch refills them as true UTC.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 244,
+  name: 'purge_shifted_solar_estimates',
+  settingsKey: 'migration_244_purge_shifted_solar_estimates',
+  sqlite: (db) => purgeShiftedSolarEstimatesMigration.up(db),
+  postgres: (client) => runMigration244Postgres(client),
+  mysql: (pool) => runMigration244Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 245: global `solar_irradiance` cell cache for Open-Meteo sunlight
+// and cloud cover (#6523).
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 245,
+  name: 'create_solar_irradiance',
+  settingsKey: 'migration_245_create_solar_irradiance',
+  sqlite: (db) => createSolarIrradianceMigration.up(db),
+  postgres: (client) => runMigration245Postgres(client),
+  mysql: (pool) => runMigration245Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 246: drop the retired forecast.solar `solar_estimates` cache
+// (#6523); per-node Open-Meteo sunlight lives in `solar_irradiance`.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 246,
+  name: 'drop_solar_estimates',
+  settingsKey: 'migration_246_drop_solar_estimates',
+  sqlite: (db) => dropSolarEstimatesMigration.up(db),
+  postgres: (client) => runMigration246Postgres(client),
+  mysql: (pool) => runMigration246Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 247: per-node Timezone Override on nodes + meshcore_nodes (#6523).
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 247,
+  name: 'add_node_timezone_override',
+  settingsKey: 'migration_247_add_node_timezone_override',
+  sqlite: (db) => nodeTimezoneOverrideMigration.up(db),
+  postgres: (client) => runMigration247Postgres(client),
+  mysql: (pool) => runMigration247Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 248: Walkabout Coverage sessions/samples/receptions (#5891).
+// PER-SOURCE. No foreign keys; the repository deletes children in order.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 248,
+  name: 'create_coverage_walkabout',
+  settingsKey: 'migration_248_create_coverage_walkabout',
+  sqlite: (db) => coverageWalkaboutMigration.up(db),
+  postgres: (client) => runMigration248Postgres(client),
+  mysql: (pool) => runMigration248Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 249: Coverage import batches + coverage_receptions.importId (#5891 P3).
+// PER-SOURCE. No foreign keys; the repository deletes reception rows first.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 249,
+  name: 'create_coverage_imports',
+  settingsKey: 'migration_249_create_coverage_imports',
+  sqlite: (db) => coverageImportsMigration.up(db),
+  postgres: (client) => runMigration249Postgres(client),
+  mysql: (pool) => runMigration249Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 250: coverage_walkabout_sessions.importId (#6573, walkabout import).
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 250,
+  name: 'add_walkabout_session_import_id',
+  settingsKey: 'migration_250_add_walkabout_session_import_id',
+  sqlite: (db) => walkaboutSessionImportIdMigration.up(db),
+  postgres: (client) => runMigration250Postgres(client),
+  mysql: (pool) => runMigration250Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 251: `meshcore_nodes.lastRoomClearAt` (#6579). Epoch ms of the last
+// "Clear stored posts & re-sync" on a room. Holds the persisted 30-minute
+// cooldown and marks the one Room Sync login the clear is owed.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 251,
+  name: 'add_meshcore_room_clear_at',
+  settingsKey: 'migration_251_add_meshcore_room_clear_at',
+  sqlite: (db) => meshcoreRoomClearAtMigration.up(db),
+  postgres: (client) => runMigration251Postgres(client),
+  mysql: (pool) => runMigration251Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 252: `battery_chemistry_overrides` (#6600). The operator's battery
+// chemistry per physical node, used to estimate battery percent from voltage.
+// GLOBAL (no sourceId), like solar_node_overrides. Idempotent on all backends.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 252,
+  name: 'battery_chemistry_overrides',
+  settingsKey: 'migration_252_battery_chemistry_overrides',
+  sqlite: (db) => batteryChemistryOverridesMigration.up(db),
+  postgres: (client) => runMigration252Postgres(client),
+  mysql: (pool) => runMigration252Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 253: coverage_walkabout_sessions.positionSource (#6604, host GPS).
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 253,
+  name: 'add_walkabout_session_position_source',
+  settingsKey: 'migration_253_add_walkabout_session_position_source',
+  sqlite: (db) => walkaboutSessionPositionSourceMigration.up(db),
+  postgres: (client) => runMigration253Postgres(client),
+  mysql: (pool) => runMigration253Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 254: meshcore_dm_path_attempts, the route and outcome of each
+// MeshCore DM attempt, for the path suggester (#6634).
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 254,
+  name: 'add_meshcore_dm_path_attempts',
+  settingsKey: 'migration_254_add_meshcore_dm_path_attempts',
+  sqlite: (db) => meshcoreDmPathAttemptsMigration.up(db),
+  postgres: (client) => runMigration254Postgres(client),
+  mysql: (pool) => runMigration254Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 255: user_preferences (#6365). Per-user key/value store for the
+// Workspace layout. GLOBAL per user (no sourceId); cascades with the user.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 255,
+  name: 'add_user_preferences',
+  settingsKey: 'migration_255_add_user_preferences',
+  sqlite: (db) => addUserPreferencesMigration.up(db),
+  postgres: (client) => runMigration255Postgres(client),
+  mysql: (pool) => runMigration255Mysql(pool),
+});
+
+// ---------------------------------------------------------------------------
+// Migration 256: notify_on_reply (#6365). PER-SOURCE (user_notification_preferences
+// row). Opt-in push for a reply to one of the source's own Meshtastic messages.
+// ---------------------------------------------------------------------------
+
+registry.register({
+  number: 256,
+  name: 'add_notify_on_reply',
+  settingsKey: 'migration_256_add_notify_on_reply',
+  sqlite: (db) => addNotifyOnReplyMigration.up(db),
+  postgres: (client) => runMigration256Postgres(client),
+  mysql: (pool) => runMigration256Mysql(pool),
 });

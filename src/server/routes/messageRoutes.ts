@@ -19,6 +19,7 @@ import {
 import type { SourcePermissions } from '../utils/sourceScopedAccess.js';
 import type { ResourceType } from '../../types/permission.js';
 import { optionalAuth, hasPermission } from '../auth/authMiddleware.js';
+import { messageLimiter } from '../middleware/rateLimiters.js';
 import {
   getUserReadableVirtualChannelIds,
   canReadVirtualChannelNumber,
@@ -32,11 +33,13 @@ import { transformDbMessageToMeshMessage } from '../utils/transformDbMessage.js'
 import { filterNodesByChannelPermission, loadNodeViewAccess } from '../utils/nodeEnhancer.js';
 import type { NodeViewAccess } from '../utils/nodeEnhancer.js';
 import { ok, fail } from '../utils/apiResponse.js';
+import { requireAnonymousSendAllowed } from '../utils/anonymousSendGate.js';
 import { isTxDisabledError } from '../errors/txDisabledError.js';
 import { PortNum } from '../constants/meshtastic.js';
 import { parseMessageSearchQuery, searchReadableMessages } from '../utils/messageSearch.js';
 import messageExportRoutes from './messageExportRoutes.js';
 import { getUserNotificationPreferencesAsync } from '../utils/notificationFiltering.js';
+import { loadMqttConsentHiddenSet, dropMessagesNamingHiddenNodes } from '../utils/mqttConsentVisibility.js';
 
 const router = express.Router();
 
@@ -828,6 +831,8 @@ router.get('/', optionalAuth(), async (req, res) => {
 
     const limit = parseInt(req.query.limit as string) || 100;
     const defaultMgr = getPrimaryMeshtasticManager(sourceManagerRegistry) ?? fallbackManager;
+    // #5156: an anonymous caller loses messages from/to consent-hidden nodes.
+    const hidden = await loadMqttConsentHiddenSet(req.user);
 
     // No sourceId and not an admin: the union check above only says the caller
     // may read something somewhere. Read each source on its own and filter it
@@ -839,7 +844,7 @@ router.get('/', optionalAuth(), async (req, res) => {
         const sourceAccess = await resolveMessageReadAccess(req.user, source.id);
         if (!sourceAccess.canReadAny) continue;
         const rows = await defaultMgr.getRecentMessages(limit, source.id);
-        perSource.push(...rows.filter(msg => sourceAccess.canReadChannel(msg.channel)));
+        perSource.push(...dropMessagesNamingHiddenNodes(rows, hidden, source.id).filter(msg => sourceAccess.canReadChannel(msg.channel)));
       }
       perSource.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
       res.json(perSource.slice(0, limit));
@@ -848,7 +853,7 @@ router.get('/', optionalAuth(), async (req, res) => {
 
     let messages = await defaultMgr.getRecentMessages(limit, messagesSourceId);
 
-    messages = messages.filter(msg => access.canReadChannel(msg.channel));
+    messages = dropMessagesNamingHiddenNodes(messages, hidden, messagesSourceId).filter(msg => access.canReadChannel(msg.channel));
 
     res.json(messages);
   } catch (error) {
@@ -932,6 +937,9 @@ router.get('/channel/:channel', optionalAuth(), async (req, res) => {
         offset,
       );
     }
+    // #5156: an anonymous caller loses messages from consent-hidden nodes.
+    // Filtered after the page read, so a page can come back short.
+    dbMessages = dropMessagesNamingHiddenNodes(dbMessages, await loadMqttConsentHiddenSet(req.user), sourceIdParam);
     const hasMore = dbMessages.length > limit;
     // Return only the requested limit
     const messages = dbMessages.slice(0, limit).map(transformDbMessageToMeshMessage);
@@ -959,7 +967,7 @@ router.get('/direct/:nodeId1/:nodeId2', requireSourcePermission('messages', 'rea
     // `messages:read` on; another source's DMs are never returned.
     const { sourceIds } = getSourceTarget(req);
     // Fetch limit+1 to accurately detect if more messages exist
-    const dbMessages = sourceIds === 'all'
+    const dbMessagesRaw = sourceIds === 'all'
       ? await databaseService.messages.getDirectMessages(nodeId1, nodeId2, limit + 1, offset, ALL_SOURCES) as DbMessage[] // intentional cross-source: admin, no sourceId
       : await readNewestAcrossSources(
           sourceIds,
@@ -968,6 +976,8 @@ router.get('/direct/:nodeId1/:nodeId2', requireSourcePermission('messages', 'rea
           limit + 1,
           offset,
         );
+    // #5156: an anonymous caller loses DMs with a consent-hidden node.
+    const dbMessages = dropMessagesNamingHiddenNodes(dbMessagesRaw, await loadMqttConsentHiddenSet(req.user));
     const hasMore = dbMessages.length > limit;
     // Return only the requested limit
     const messages = dbMessages.slice(0, limit).map(transformDbMessageToMeshMessage);
@@ -1259,7 +1269,7 @@ async function visibleDmSenders(
   const rows = await databaseService.nodes.getNodeChannelsByNodeIds(senderIds, sourceId ?? ALL_SOURCES); // cross-source only for an admin with no sourceId
   const visible = viewer.isAdmin
     ? rows
-    : rows.filter((row) => viewer.nodes.canViewNode(sourceId, row.channel));
+    : rows.filter((row) => viewer.nodes.canViewNode(sourceId, row.channel, row.nodeId));
   return new Set(visible.map((row) => row.nodeId));
 }
 
@@ -1397,13 +1407,26 @@ async function loadActiveMutes(
  * Every gate here is PER SOURCE — see the handler docs below for why that is
  * the whole point rather than an optimisation.
  */
+interface VisibleUnreadEntry {
+  sourceId: string;
+  localNodeId: string;
+  senders: Record<string, number>;
+  /** Unread channel replies/tapbacks to this source's own messages (#5254).
+   *  Empty unless the caller opted in. */
+  replyIds: string[];
+}
+
 async function collectVisibleUnreadDms(
   user: Express.Request['user'],
   userId: number | null,
-): Promise<Array<{ sourceId: string; localNodeId: string; senders: Record<string, number> }>> {
+  includeReplies = false,
+): Promise<VisibleUnreadEntry[]> {
   const isAdmin = user?.isAdmin === true;
-  const out: Array<{ sourceId: string; localNodeId: string; senders: Record<string, number> }> = [];
+  const out: VisibleUnreadEntry[] = [];
   if (!user) return out;
+
+  // Channel gates for the opt-in reply count, loaded once for every source.
+  const viewer = includeReplies ? await loadUnreadViewer(user) : null;
 
   const sources = await databaseService.sources.getAllSources();
 
@@ -1430,16 +1453,42 @@ async function collectVisibleUnreadDms(
     // A DM is addressed to THIS source's local node. No local node yet
     // (still connecting, never connected) means nothing can be addressed to
     // it — deliberately not falling back to the primary source's node.
-    const localNodeId = manager.getLocalNodeInfo()?.nodeId;
-    if (!localNodeId) continue;
+    const localNode = manager.getLocalNodeInfo();
+    const localNodeId = localNode?.nodeId;
+    if (!localNode || !localNodeId) continue;
+
+    // Opt-in (#5254): channel replies and tapbacks to this source's own
+    // messages. Widens what the badge discloses, so each channel passes the
+    // same gates as `/unread-counts` — `channel_N:read` on THIS source (or a
+    // virtual-channel grant) and the user's channel mutes.
+    const replyIds: string[] = [];
+    if (viewer) {
+      const rows = await databaseService.getUnreadOwnReplyRowsAsync(localNodeId, localNode.nodeNum, userId, source.id);
+      if (rows.length > 0) {
+        const hasChannelsRead = isAdmin || viewer.permissions.can('channel_0', 'read', source.id);
+        const { channels: mutedChannelIds } = await loadActiveMutes(userId, source.id);
+        for (const row of rows) {
+          if (mutedChannelIds.has(row.channel)) continue;
+          if (!canReadUnreadChannel(viewer, row.channel, source.id, hasChannelsRead)) continue;
+          replyIds.push(row.id);
+        }
+      }
+    }
 
     const perSender = await databaseService.getBatchUnreadDMCountsAsync(localNodeId, userId, source.id);
-    if (Object.keys(perSender).length === 0) continue;
+    if (Object.keys(perSender).length === 0) {
+      if (replyIds.length > 0) out.push({ sourceId: source.id, localNodeId, senders: {}, replyIds });
+      continue;
+    }
 
     // No node list means no way to check sender visibility. Count nothing
     // rather than everything — the filter is a permission gate, so failing
     // open here would be the leak this handler exists to avoid.
-    if (typeof manager.getAllNodesAsync !== 'function') continue;
+    // Replies are gated by channel, not sender, so they still count here.
+    if (typeof manager.getAllNodesAsync !== 'function') {
+      if (replyIds.length > 0) out.push({ sourceId: source.id, localNodeId, senders: {}, replyIds });
+      continue;
+    }
     const nodes = await manager.getAllNodesAsync(source.id);
     const visible = await filterNodesByChannelPermission(nodes, user, source.id);
     const visibleNodeIds = new Set(
@@ -1459,7 +1508,9 @@ async function collectVisibleUnreadDms(
       if (n > 0) senders[nodeId] = n;
     }
 
-    if (Object.keys(senders).length > 0) out.push({ sourceId: source.id, localNodeId, senders });
+    if (Object.keys(senders).length > 0 || replyIds.length > 0) {
+      out.push({ sourceId: source.id, localNodeId, senders, replyIds });
+    }
   }
 
   return out;
@@ -1468,16 +1519,20 @@ async function collectVisibleUnreadDms(
 router.get('/unread-by-source', optionalAuth(), async (req, res) => {
   try {
     const userId = req.user?.id ?? null;
-    const result: { [sourceId: string]: { directMessages: number } } = {};
+    const includeReplies = req.query.includeReplies === 'true';
+    const result: { [sourceId: string]: { directMessages: number; channelReplies?: number } } = {};
 
     // No identity, no per-user read state to report on.
     if (!req.user) {
       return res.json({ sources: result });
     }
 
-    for (const entry of await collectVisibleUnreadDms(req.user, userId)) {
+    for (const entry of await collectVisibleUnreadDms(req.user, userId, includeReplies)) {
       const total = Object.values(entry.senders).reduce((sum, n) => sum + n, 0);
-      if (total > 0) result[entry.sourceId] = { directMessages: total };
+      if (total === 0 && entry.replyIds.length === 0) continue;
+      result[entry.sourceId] = includeReplies
+        ? { directMessages: total, channelReplies: entry.replyIds.length }
+        : { directMessages: total };
     }
 
     res.json({ sources: result });
@@ -1541,7 +1596,10 @@ router.post('/mark-all-dms-read', optionalAuth(), async (req, res) => {
     }
 
     const userId = req.user.id ?? null;
-    const entries = await collectVisibleUnreadDms(req.user, userId);
+    // Same opt-in as the badge (#5254): when it counts replies, the sweep
+    // clears them too, or the badge would survive "mark all read".
+    const includeReplies = req.query.includeReplies === 'true';
+    const entries = await collectVisibleUnreadDms(req.user, userId, includeReplies);
 
     let marked = 0;
     for (const entry of entries) {
@@ -1551,6 +1609,10 @@ router.post('/mark-all-dms-read', optionalAuth(), async (req, res) => {
           senderNodeId,
           userId,
         );
+      }
+      if (entry.replyIds.length > 0) {
+        await databaseService.markMessagesAsReadAsync(entry.replyIds, userId);
+        marked += entry.replyIds.length;
       }
     }
 
@@ -1681,7 +1743,7 @@ async function firstUnreadFor(viewer: UnreadViewer, sourceId: string | undefined
  * POST /api/messages/send
  * Extracted verbatim from server.ts (was L2664).
  */
-router.post('/send', optionalAuth(), async (req, res) => {
+router.post('/send', messageLimiter, optionalAuth(), requireAnonymousSendAllowed(), async (req, res) => {
   try {
     const { text, channel, destination, replyId, emoji } = req.body;
     if (!text || typeof text !== 'string') {
@@ -1786,6 +1848,33 @@ router.post('/send', optionalAuth(), async (req, res) => {
       sourceIp: req.ip ?? null,
       sourcePath: 'http_api',
     });
+
+    // Audit the send. Never blocks or fails the response: the radio already
+    // transmitted, so a 500 here would invite a retry and a second send.
+    // No message text or length goes in the row.
+    try {
+      databaseService
+        .auditLogAsync(
+          req.user?.id ?? null,
+          'message_sent',
+          'messages',
+          JSON.stringify({
+            sourceId: activeManager.sourceId,
+            kind: destinationNum ? 'dm' : 'channel',
+            channel: meshChannel,
+            destination: destinationNum
+              ? `!${(destinationNum >>> 0).toString(16).padStart(8, '0')}`
+              : null,
+            replyId: replyId ?? null,
+            tapback: emoji === 1,
+            via: 'api',
+          }),
+          req.ip || null
+        )
+        .catch((err: unknown) => logger.error('[Messages] send audit write failed:', err));
+    } catch (err) {
+      logger.error('[Messages] send audit write failed:', err);
+    }
 
     res.json({ success: true });
   } catch (error) {

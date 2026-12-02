@@ -101,7 +101,7 @@ const ConfigurationTab: React.FC<ConfigurationTabProps> = ({ baseUrl = '', nodes
     setOverrideFrequency, region, setRegion, hopLimit, setHopLimit, txPower, setTxPower, channelNum,
     setChannelNum, femLnaMode, setFemLnaMode, sx126xRxBoostedGain, setSx126xRxBoostedGain, ignoreMqtt,
     setIgnoreMqtt, configOkToMqtt, setConfigOkToMqtt, txEnabled, setTxEnabled, overrideDutyCycle,
-    setOverrideDutyCycle, paFanDisabled, setPaFanDisabled, positionBroadcastSecs, setPositionBroadcastSecs,
+    setOverrideDutyCycle, paFanDisabled, setPaFanDisabled, transparentMode, positionBroadcastSecs, setPositionBroadcastSecs,
     positionSmartEnabled, setPositionSmartEnabled, fixedPosition, setFixedPosition, fixedLatitude,
     setFixedLatitude, fixedLongitude, setFixedLongitude, fixedAltitude, setFixedAltitude, gpsUpdateInterval,
     setGpsUpdateInterval, gpsMode, setGpsMode, broadcastSmartMinimumDistance,
@@ -530,6 +530,7 @@ const ConfigurationTab: React.FC<ConfigurationTabProps> = ({ baseUrl = '', nodes
             setOverrideDutyCycle={setOverrideDutyCycle}
             paFanDisabled={paFanDisabled}
             setPaFanDisabled={setPaFanDisabled}
+            transparentMode={transparentMode}
             isSaving={isSaving}
             onSave={handleSaveLoRaConfig}
           />

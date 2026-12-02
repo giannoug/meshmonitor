@@ -103,6 +103,7 @@ export class MessagesRepository extends BaseRepository {
       viaMqtt: messageData.viaMqtt ?? null,
       viaStoreForward: messageData.viaStoreForward ?? null,
       xeddsaSigned: messageData.xeddsaSigned ?? null,
+      isAutomation: messageData.isAutomation ?? null,
       ackProofStatus: messageData.ackProofStatus ?? null,
       rxSnr: messageData.rxSnr ?? null,
       rxRssi: messageData.rxRssi ?? null,
@@ -218,18 +219,47 @@ export class MessagesRepository extends BaseRepository {
 
   /**
    * Get messages by channel, ordered by server DB arrival time (issue #3122).
+   * `sinceTimestamp` keeps rows whose `timestamp` is after it, the same field
+   * and rule as `getMessagesAfterTimestamp`.
    */
-  async getMessagesByChannel(channel: number, limit: number = 100, offset: number = 0, sourceId?: SourceScope): Promise<DbMessage[]> {
+  async getMessagesByChannel(channel: number, limit: number = 100, offset: number = 0, sourceId?: SourceScope, sinceTimestamp?: number): Promise<DbMessage[]> {
     const { messages } = this.tables;
     const result = await this.db
       .select()
       .from(messages)
-      .where(and(eq(messages.channel, channel), this.withSourceScope(messages, sourceId)))
+      .where(and(
+        eq(messages.channel, channel),
+        this.withSourceScope(messages, sourceId),
+        sinceTimestamp !== undefined ? gt(messages.timestamp, sinceTimestamp) : undefined,
+      ))
       .orderBy(desc(messages.createdAt))
       .limit(limit)
       .offset(offset);
 
     return this.normalizeBigInts(result) as DbMessage[];
+  }
+
+  /**
+   * One channel's text messages that arrived at or after `sinceMs` (server
+   * arrival time), oldest first, for an AI channel summary (#6566). Keeps the
+   * newest `limit` rows when there are more. Tapbacks and non-text portnums are
+   * left out; a NULL portnum is kept, as everywhere else.
+   */
+  async getChannelTextSince(sourceId: string, channel: number, sinceMs: number, limit: number): Promise<DbMessage[]> {
+    const { messages } = this.tables;
+    const rows = await this.db
+      .select()
+      .from(messages)
+      .where(and(
+        this.withSourceScope(messages, sourceId),
+        eq(messages.channel, channel),
+        gte(messages.createdAt, sinceMs),
+        or(isNull(messages.portnum), eq(messages.portnum, PortNum.TEXT_MESSAGE_APP)),
+        or(isNull(messages.emoji), eq(messages.emoji, 0)),
+      ))
+      .orderBy(desc(messages.createdAt))
+      .limit(limit);
+    return (this.normalizeBigInts(rows) as DbMessage[]).reverse();
   }
 
   /**
@@ -606,6 +636,7 @@ export class MessagesRepository extends BaseRepository {
       viaMqtt: messageData.viaMqtt ?? null,
       viaStoreForward: (messageData as any).viaStoreForward ?? null,
       xeddsaSigned: messageData.xeddsaSigned ?? null,
+      isAutomation: messageData.isAutomation ?? null,
       ackProofStatus: messageData.ackProofStatus ?? null,
       rxSnr: messageData.rxSnr ?? null,
       rxRssi: messageData.rxRssi ?? null,

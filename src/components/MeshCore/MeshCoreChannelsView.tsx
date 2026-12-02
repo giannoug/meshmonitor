@@ -24,6 +24,7 @@ import { MeshCoreContact, formatMeshCoreChannelName } from '../../utils/meshcore
 import { MeshCoreChannelMarker } from './MeshCoreChannelMarker';
 import { MeshCoreMessageStream } from './MeshCoreMessageStream';
 import { useAuth } from '../../contexts/AuthContext';
+import { useContactTokenImport } from './hooks/useContactTokenImport';
 import { useOptionalChannelMuteSettings, useSettingsOptional } from '../../contexts/SettingsContext';
 import { loadChannelLastRead, markChannelRead as persistChannelRead, markManyRead } from './meshcoreUnreadStore';
 import { slotMoveMap, subscribeChannelsReordered } from './meshcoreChannelReorderEvents';
@@ -31,7 +32,7 @@ import { subscribeFiltersChanged } from './meshcoreFilterEvents';
 import { compareMeshCoreMessages } from './messageOrder';
 import { mergeMeshCoreHeardBy } from '../../utils/meshcoreHeardBy';
 import { UiIcon } from '../icons';
-import { MuteMenu, MutedIndicator } from '../notifications/MuteMenu';
+import { MuteMenu, MutedIndicator, MutedName } from '../notifications/MuteMenu';
 import { MarkAllReadButton } from '../messages/MarkAllReadButton';
 import { MeshCoreChannelReorderList } from './MeshCoreChannelReorderList';
 import {
@@ -44,7 +45,9 @@ import {
 } from './meshcoreChannelOrder';
 import { formatRelativeTime } from '../../utils/datetime';
 import styles from './MeshCoreChannelsView.module.css';
-import { meshcoreChannelMaxBytes } from '../../utils/meshcoreMessageLimits';
+import { meshcoreChannelMaxBytes, meshcoreChannelTextCap } from '../../utils/meshcoreMessageLimits';
+import { SenderNamePicker } from './SenderNamePicker';
+import { useUsableSenderNames } from './hooks/useUsableSenderNames';
 import { meshcoreReceiptTimeMs } from '../../utils/meshcoreMessageTime';
 import { isMobileLayoutViewport } from '../../utils/sidebarWidth';
 
@@ -144,6 +147,11 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
   const csrfFetch = useCsrfFetch();
   const { hasPermission, authStatus } = useAuth();
   const canSend = hasPermission('messages', 'write');
+  const usableSenderNames = useUsableSenderNames(actions.fetchUsableSenderNames, canSend && !!status?.connected);
+  // Contact-share tokens (#6370): import from messages; share in the composer.
+  const contactTokenImport = useContactTokenImport(status, actions.importContactToken);
+  const contactShare = useMemo(() => ({ selfNode: status?.localNode ?? null }), [status?.localNode]);
+
   // Channel mute (#5487): a per-user preference on this source's notification
   // row, keyed by MeshCore channel index. For MeshCore it hides the
   // unread dot/badge and also suppresses push for that channel (P11).
@@ -228,6 +236,9 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
   // channel switch so the override doesn't leak across channels.
   const [overrideScope, setOverrideScope] = useState<string | null>(null);
   const [showScopeOverride, setShowScopeOverride] = useState(false);
+  // Sender-name override for channel sends (#6341 P4). '' = the node's own name.
+  // Lives in state only; not saved.
+  const [senderName, setSenderName] = useState('');
   // Source default scope (#3667) — used as the displayed default when a channel
   // has no scope of its own, so the operator can see what scope a normal send
   // would use before deciding to override it.
@@ -463,6 +474,7 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
   // for it.
   const active: ChannelRow | null =
     selectedIdx === null ? null : displayChannels.find(c => c.id === selectedIdx) ?? null;
+  const activeMuteRule = active ? muteSettings?.mutedChannels?.find(r => r.channelId === active.id) : undefined;
   const activeFilter = useMemo(
     () => (active ? buildChannelFilter(active.id) : () => false),
     [active],
@@ -793,8 +805,9 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
       latest: effectiveLatest,
       counts: channelCounts,
       label: channelLabel,
+      isMuted: isChannelMuted,
     }),
-    [displayChannels, sortMode, customOrder, effectiveLatest, channelCounts, channelLabel],
+    [displayChannels, sortMode, customOrder, effectiveLatest, channelCounts, channelLabel, isChannelMuted],
   );
 
   // "Unread first" (#3703) layers on top: unread channels (most recent activity
@@ -827,6 +840,11 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
   );
 
   const selfKey = status?.localNode?.publicKey;
+  // The name sent as an override. A stale pick, or the node's own name, is no override.
+  const pickedSenderName =
+    senderName && usableSenderNames.includes(senderName) && senderName !== status?.localNode?.name
+      ? senderName
+      : '';
   const connected = status?.connected ?? false;
   // Outbound reactions (#5762): needs the per-source switch, a live non-receive-only link, and a sendable channel.
   const canReact = canSend && connected && !receiveOnly && status?.reactionsOutboundEnabled === true && active?.readOnly !== true;
@@ -975,7 +993,7 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
                 )}
                 <div className="mc-channel-row-name">
                   <MeshCoreChannelMarker id={c.id} name={c.name} psk={c.psk} />
-                  {channelLabel(c)}
+                  <MutedName muted={isChannelMuted(c.id)}>{channelLabel(c)}</MutedName>
                   {c.virtual && (
                     <sup className={styles.virtualTag} title={t('meshcore.channels.virtual_title', 'Decrypted with a Channel Database key; not set on this radio (receive-only)')}>
                       {t('meshcore.channels.virtual_tag', '(Virtual)')}
@@ -1095,11 +1113,24 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
             )}
           </div>
         )}
+        {canSend && connected && !active.virtual && usableSenderNames.length > 0 && (
+          <SenderNamePicker
+            id={`mc-sender-name-${active.id}`}
+            names={usableSenderNames}
+            value={senderName}
+            onChange={setSenderName}
+            nodeName={status?.localNode?.name}
+          />
+        )}
         {canMute && muteSettings && (
           <MuteMenu
+            key={active.id}
             muted={isChannelMuted(active.id)}
-            onMute={(until) => muteSettings.muteChannel(active.id, until)}
+            onMute={(until, allowMentions) => muteSettings.muteChannel(active.id, until, allowMentions)}
             onUnmute={() => muteSettings.unmuteChannel(active.id)}
+            mentionOption
+            allowMentions={isChannelMuted(active.id) && activeMuteRule?.allowMentions === true}
+            onAllowMentionsChange={(v) => activeMuteRule && muteSettings.muteChannel(active.id, activeMuteRule.muteUntil, v)}
           />
         )}
         {canSend && filtered.length > 0 && (
@@ -1118,6 +1149,8 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
         )}
         <MeshCoreMessageStream
           messages={filtered}
+          contactTokenImport={contactTokenImport}
+          contactShare={contactShare}
           reactionResolutions={reactionResolutions}
           contacts={contacts}
           sourceId={sourceId}
@@ -1143,9 +1176,15 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
             // the control AND typed a value (incl. '' to mean unscoped). When
             // collapsed, omit the arg so the backend resolves the channel /
             // default scope as usual (#3701).
-            const ok = showScopeOverride && overrideScope !== null
-              ? await actions.sendMessage(text, undefined, active.id, overrideScope)
-              : await actions.sendMessage(text, undefined, active.id);
+            const ok = pickedSenderName
+              ? await actions.sendMessage(
+                  text, undefined, active.id,
+                  showScopeOverride && overrideScope !== null ? overrideScope : undefined,
+                  pickedSenderName,
+                )
+              : showScopeOverride && overrideScope !== null
+                ? await actions.sendMessage(text, undefined, active.id, overrideScope)
+                : await actions.sendMessage(text, undefined, active.id);
             return ok;
           }}
           onNodeNameClick={onNodeNameClick}
@@ -1156,7 +1195,9 @@ export const MeshCoreChannelsView: React.FC<MeshCoreChannelsViewProps> = ({
           onLoadOlder={loadOlderHistory}
           hasMoreOlder={historyReady && hasMoreHistory}
           loadingOlder={loadingOlderHistory}
-          maxBytes={meshcoreChannelMaxBytes(status?.localNode?.name)}
+          maxBytes={pickedSenderName
+            ? meshcoreChannelTextCap(pickedSenderName, { raw: true })
+            : meshcoreChannelMaxBytes(status?.localNode?.name)}
         />
         </>)}
       </div>

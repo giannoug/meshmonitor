@@ -40,6 +40,9 @@ export const VALID_SETTINGS_KEYS = [
   // Fixed Y-axis min/max per dashboard chart widget (#6348). Per-source,
   // client-only JSON; validated and normalized in settingsRoutes on save.
   'dashboardChartYRange',
+  // Walkabout hex map SNR band edges (#6571). Per-source, client-only,
+  // "strong,medium,weak" dB; validated and normalized in settingsRoutes.
+  'walkaboutSnrBands',
   'autoAckEnabled',
   'autoAckRegex',
   'autoAckMessage',
@@ -71,6 +74,9 @@ export const VALID_SETTINGS_KEYS = [
   // have answered the same message. 0 = no cap; default 2; 0-10 enforced on
   // save (settingsRoutes) and clamped on read (autoAckResponseCap.ts).
   'autoAckMaxResponses',
+  // #6449: also answer messages whose sender set the Meshtastic is_automation
+  // bit. Off (absent) by default: Auto-Acknowledge skips automated messages.
+  'autoAckRespondToAutomation',
   // #5890: operator-chosen 0-hop / MQTT tapback glyphs (blank = built-in).
   'hopEmojiZeroHop',
   'hopEmojiMqtt',
@@ -131,6 +137,8 @@ export const VALID_SETTINGS_KEYS = [
   'autoResponderEnabled',
   'autoResponderTriggers',
   'autoResponderSkipIncompleteNodes',
+  // #6449: same opt-in as autoAckRespondToAutomation, for the Auto-Responder.
+  'autoResponderRespondToAutomation',
   'timerTriggers',
   'iconStyle',
   'preferredSortField',
@@ -169,16 +177,26 @@ export const VALID_SETTINGS_KEYS = [
   // Report RF-reception log (#5277 P1 WP2). Global, default 7, clamped 1-90
   // (see clampCoverageRetentionDays in src/utils/coverage.ts).
   'coverage_retention_days',
+  // Rolling retention window (days) for direct_rf_contacts, the Direct RF
+  // Contacts daily rollup (#6210). Global, default 30, clamped 1-365 (see
+  // clampDirectRfRetentionDays in src/utils/directRfContacts.ts).
+  'direct_rf_contacts_retention_days',
   // Opt-in MQTT gateway-reception recording for the Coverage Report (#5277
   // P2, per-source, MQTT sources only, default off). Read via
   // getSettingForSource, never the bare key (#5080) — see
   // src/server/services/coverageMqttSettings.ts.
   'coverage_mqtt_enabled',
+  // #5156: per-source, default off. Hide nodes that declined ok_to_mqtt (and
+  // were never heard over direct RF) from anonymous viewers. Read via
+  // getSettingForSource only — see src/server/utils/mqttConsentVisibility.ts.
+  'anonHideMqttNoConsent',
   'solarMonitoringEnabled',
-  'solarMonitoringLatitude',
-  'solarMonitoringLongitude',
-  'solarMonitoringAzimuth',
-  'solarMonitoringDeclination',
+  // Open-Meteo per-node sunlight (#6523). Grid size in degrees, refresh in
+  // hours; the API key (paid plans only, blank = free tier) is server-only via
+  // the `_token` suffix.
+  'solarMonitoringGridSize',
+  'solarMonitoringRefreshHours',
+  'solar_open_meteo_api_token',
   'mapPinStyle',
   'mapPinColorMode',
   'nodeListStyle',
@@ -327,6 +345,22 @@ export const VALID_SETTINGS_KEYS = [
   // serves a disallow-all `/robots.txt`, discouraging search engines and LLM
   // crawlers from indexing a publicly-exposed dashboard. See robotsConfig.ts.
   'noIndexEnabled',
+  // Public-instance mode (#5156): redacts API responses for signed-out viewers.
+  'publicInstanceModeEnabled',
+  'publicInstanceHideLongNames',
+  'publicInstanceHidePublicKeys',
+  'publicInstanceRoundTimestamps',
+  'publicInstanceHideMessageText',
+  // Anonymous sending opt-in (#6499, default OFF): lets a signed-out visitor
+  // POST /api/messages/send when the anonymous account holds a write grant.
+  'allowAnonymousSend',
+  // Node-name anti-spam (#6382, default OFF). Global, admin-only write. When
+  // on, invite links in node names are replaced with a placeholder before the
+  // name is stored. See src/utils/nodeNameSanitizer.ts.
+  'nodeNameSanitizeEnabled',
+  'nodeNameSanitizeBuiltins',
+  'nodeNameSanitizeCustomPatterns',
+  'nodeNameSanitizePlaceholder',
   // Global privacy disclosure links (issue #5156). A publicly-reachable
   // MeshMonitor re-serves mesh data to anonymous visitors and to tokenless
   // embed viewers; these let the operator disclose the policy that applies.
@@ -483,6 +517,7 @@ export const VALID_SETTINGS_KEYS = [
   // 'zero_hop' | 'flood'; absent = flood (pre-existing burst configs)
   'meshcoreAutoAnnounceAdvertMode',
   'meshcoreAutoAnnounceLastRunAt',
+  'meshcoreAutoAnnounceSenderName',
   // MeshCore auto-responder
   'meshcoreAutoResponderEnabled',
   'meshcoreAutoResponderTriggers',
@@ -514,6 +549,10 @@ export const VALID_SETTINGS_KEYS = [
   // MeshCore Required Repeater mode (#6193) — per source. 'any' | 'all';
   // anything but 'all' reads as 'any' (the default).
   'meshcoreRequiredRepeaterMode',
+  // MeshCore Auto Resend (#6240) — per source. 'true' resends own channel and
+  // DM sends until the Required Repeater(s) rule is met, within the manual
+  // Resend limits. Off unless 'true'; inert while the list is empty.
+  'meshcoreAutoResendEnabled',
   // Terrain Link Profile / elevation backend (#4111 Phase 1). Global (not
   // per-source) — elevation is source-agnostic public DEM data.
   // `elevationEnabled` is the public availability flag the Map Analysis page
@@ -575,6 +614,12 @@ export const VALID_SETTINGS_KEYS = [
   'virtualNodeReplayEnabled',
   'virtualNodeReplayExcludeIps',
   ...TRANSLATION_PROVIDER_SETTING_KEYS,
+  // AI channel summaries (#6566): the OpenAI-compatible endpoint the
+  // Automation Engine's "Summarize channels" step calls. Admin-only; the
+  // `_token` suffix hides the key from non-admins.
+  'aiSummaryBaseUrl',
+  'aiSummaryModel',
+  'ai_summary_api_token',
 ] as const;
 
 export type ValidSettingKey = typeof VALID_SETTINGS_KEYS[number];
@@ -607,6 +652,7 @@ export const PER_SOURCE_SETTINGS_KEYS = [
   'autoAckMaxAttempts',
   'autoAckHopLimit',
   'autoAckMaxResponses',
+  'autoAckRespondToAutomation',
   'hopEmojiZeroHop',
   'hopEmojiMqtt',
   'autoAckDirectEnabled',
@@ -725,6 +771,7 @@ export const PER_SOURCE_SETTINGS_KEYS = [
   // Auto-responder (the feature the screenshots in #2839 call "Automations")
   'autoResponderEnabled',
   'autoResponderSkipIncompleteNodes',
+  'autoResponderRespondToAutomation',
   'autoResponderTriggers',
   // Auto-time-sync
   'autoTimeSyncEnabled',
@@ -801,6 +848,7 @@ export const PER_SOURCE_SETTINGS_KEYS = [
   // 'zero_hop' | 'flood'; absent = flood (pre-existing burst configs)
   'meshcoreAutoAnnounceAdvertMode',
   'meshcoreAutoAnnounceLastRunAt',
+  'meshcoreAutoAnnounceSenderName',
   // Last flood advert sent from this source (ms). Server-managed floor for
   // automated flood adverts; see PER_SOURCE_KEYS_NOT_POSTABLE.
   'meshcoreLastFloodAdvertAt',
@@ -844,6 +892,7 @@ export const PER_SOURCE_SETTINGS_KEYS = [
   // MeshCore Required Repeaters list + mode (#6193) — per source
   'meshcoreRequiredRepeaters',
   'meshcoreRequiredRepeaterMode',
+  'meshcoreAutoResendEnabled',
   // Node Display (#4412 / per-source node display epic). All ten keys in the
   // Settings → Node Display section are per-source as of Phase 1; Phase 2 converts
   // the server reads to getSettingForSource(). `localStatsIntervalMinutes` is
@@ -940,9 +989,29 @@ export const PER_SOURCE_SETTINGS_KEYS = [
   // JSON map keyed by nodeNum, written ONLY by meshtasticManager — see
   // PER_SOURCE_KEYS_NOT_POSTABLE.
   'remoteLocalStatsRetryState',
+  // Server-managed time of the last auto traceroute (epoch ms), written ONLY
+  // by meshtasticManager — see PER_SOURCE_KEYS_NOT_POSTABLE.
+  'autoTracerouteLastSentAt',
+  // Server-managed time of the last remote LocalStats request (epoch ms),
+  // written ONLY by meshtasticManager — see PER_SOURCE_KEYS_NOT_POSTABLE.
+  'remoteLocalStatsLastSentAt',
   // Coverage Report MQTT gateway-reception recording (#5277 P2). Per-source,
   // MQTT sources only, default off. Read via coverageMqttSettings.ts.
   'coverage_mqtt_enabled',
+  // #5156: anonymous-viewer filter for nodes that declined ok_to_mqtt.
+  // Per-source, POSTable, default off. Read via mqttConsentVisibility.ts.
+  'anonHideMqttNoConsent',
+  // #4305: MQTT-native send. Per-source, MQTT sources only, default off.
+  // Written only by PUT /api/sources/:id/mqtt/native (see
+  // PER_SOURCE_KEYS_NOT_POSTABLE); read via services/mqttNative/mqttNativeConfig.ts.
+  'mqttNativeSendEnabled',
+  'mqttNativeHopLimit',
+  'mqttNativeMaxPerMinute',
+  'mqttNativeMaxPerHour',
+  'mqttNativeLongName',
+  'mqttNativeShortName',
+  'mqttNativeRootTopic',
+  'mqttNativeAnnounceChannelId',
 ] as const;
 
 export type PerSourceSettingKey = typeof PER_SOURCE_SETTINGS_KEYS[number];
@@ -1021,6 +1090,16 @@ export const GLOBAL_ONLY_SETTINGS_KEYS = new Set<string>([
   'linkPreviewsEnabled',                    // :175 global privacy toggle (#3416)
   'discardInvalidPositions',                // :178 global ingest gate
   'noIndexEnabled',                         // :184 global robots gate (#4202)
+  'publicInstanceModeEnabled',              // global public-instance mode (#5156)
+  'publicInstanceHideLongNames',            // global public-instance mode (#5156)
+  'publicInstanceHidePublicKeys',           // global public-instance mode (#5156)
+  'publicInstanceRoundTimestamps',          // global public-instance mode (#5156)
+  'publicInstanceHideMessageText',          // global public-instance mode (#5156)
+  'allowAnonymousSend',                     // global anonymous-send opt-in (#6499)
+  'nodeNameSanitizeEnabled',                // global ingest rewrite (#6382)
+  'nodeNameSanitizeBuiltins',               // "
+  'nodeNameSanitizeCustomPatterns',         // "
+  'nodeNameSanitizePlaceholder',            // "
   'privacyPolicyUrl',                       // global disclosure link (#5156)
   'termsOfServiceUrl',                      // "
   'contactUrl',                             // "
@@ -1039,13 +1118,14 @@ export const GLOBAL_ONLY_SETTINGS_KEYS = new Set<string>([
   'adsb_api_token',                         // ", secret via the _token pattern
   'adsb_opensky_client_id',                 // " (#5877), secret via SECRET_SETTINGS_KEYS
   'adsb_opensky_client_secret',             // " (#5877), secret via the _secret pattern
-  // Solar Monitoring (#6258 D5): one install-wide forecast, read via bare
-  // getSetting by solarMonitoringService; edited in Global Settings only.
+  // Solar Monitoring (#6258 D5, #6523): read via bare getSetting by
+  // openMeteoSolarService, which covers every source's nodes; edited in
+  // Global Settings only. Grid size in degrees, refresh in hours; the API key
+  // (paid plans only, blank = free tier) is server-only via the `_token` suffix.
   'solarMonitoringEnabled',
-  'solarMonitoringLatitude',
-  'solarMonitoringLongitude',
-  'solarMonitoringAzimuth',
-  'solarMonitoringDeclination',
+  'solarMonitoringGridSize',
+  'solarMonitoringRefreshHours',
+  'solar_open_meteo_api_token',
   // Global singletons driven only by the global POST branch:
   'cotFeedEnabled',                         // settingsRoutes.ts:900-911 — "global singleton"
   'cotFeedPort',                            // "
@@ -1056,6 +1136,9 @@ export const GLOBAL_ONLY_SETTINGS_KEYS = new Set<string>([
   // Global retention sweep (#5277), read via getSettingAsync by
   // coverageRetentionService — no per-source variant to read.
   'coverage_retention_days',
+  // Global retention sweep (#6210), read via getSettingAsync by
+  // directRfContactsRetentionService.
+  'direct_rf_contacts_retention_days',
   // User-interface preferences (#5558). SettingsTab saves them only on the
   // unscoped POST (they live in GLOBAL_SETTINGS_SECTIONS: appearance, units,
   // sorting) and the server reads them only via getSetting. A source copy used
@@ -1091,6 +1174,10 @@ export const GLOBAL_ONLY_SETTINGS_KEYS = new Set<string>([
   // variant to read, so a source copy would be stored and never used.
   'virtualNodeReplayEnabled',
   'virtualNodeReplayExcludeIps',
+  // AI channel summaries (#6566): one endpoint for the install.
+  'aiSummaryBaseUrl',
+  'aiSummaryModel',
+  'ai_summary_api_token',
 ]);
 
 /**
@@ -1148,6 +1235,8 @@ export const PER_SOURCE_KEYS_NOT_POSTABLE = new Set<string>([
   'newNodeAlertLearnUntil',  // newNodeAlertGate.ts (#6306; persisted learning-window end, only a purge re-arms it)
   'newNodeAlertRate',  // newNodeAlertGate.ts (#6306; persisted hourly alert counter, so a restart or save cannot reopen the hour)
   'remoteLocalStatsRetryState',  // meshtasticManager.ts remote-LocalStats scheduler (#6033; persisted per-node miss counter + cooldown, so a restart/save cannot re-arm or clear it)
+  'autoTracerouteLastSentAt',  // meshtasticManager.ts auto-traceroute scheduler (persisted last send, so a restart/save cannot send before last + interval)
+  'remoteLocalStatsLastSentAt',  // meshtasticManager.ts remote-LocalStats scheduler (persisted last send, so a restart/save cannot send before last + interval)
   'aircraftAgeOutLastResult', // aircraftAgeOutService.ts runSweep (#5364/#5365 Phase 2; JSON counts for the settings status line)
   // POST /api/sources/:id/forwarding (forwardingRoutes.ts, #5446) — gated on
   // per-source `automation` write, so the generic `settings` POST must not
@@ -1158,6 +1247,18 @@ export const PER_SOURCE_KEYS_NOT_POSTABLE = new Set<string>([
   // PUT /api/sources/:id/meshcore/config/sender-names (#6282): the per-source
   // sender-name allowlist. A generic POST must not be able to widen it.
   'meshcoreSenderNameOverride',
+  // PUT /api/sources/:id/mqtt/native (mqttNativeRoutes.ts, #4305) — gated on
+  // `sources:write`. The route clamps hop limit to 0-7 and the send caps to
+  // at most 6/min and 60/h; a generic POST must not be able to raise them or
+  // turn the transmit path on.
+  'mqttNativeSendEnabled',
+  'mqttNativeHopLimit',
+  'mqttNativeMaxPerMinute',
+  'mqttNativeMaxPerHour',
+  'mqttNativeLongName',
+  'mqttNativeShortName',
+  'mqttNativeRootTopic',
+  'mqttNativeAnnounceChannelId',
 ]);
 
 /**
@@ -1179,6 +1280,11 @@ export const SECRET_SETTINGS_KEYS = new Set<string>([
   // OpenSky client id (#5877). Not secret alone, but half of a credential
   // pair; the secret half is caught by the `_secret` suffix.
   'adsb_opensky_client_id',
+  // Walkabout host GPS (#6604): a per-source host:port or device path. Not a
+  // credential, but it maps the host; written only by the admin-only
+  // /walkabout/host-gps route (not in VALID_SETTINGS_KEYS, so the generic
+  // settings POST cannot write it).
+  'walkaboutHostGps',
   // One API key per translation provider (#5518): every `kind: 'secret'`
   // field in the provider descriptors.
   ...TRANSLATION_PROVIDER_SECRET_SETTING_KEYS,
@@ -1225,9 +1331,24 @@ export const ADMIN_ONLY_SETTINGS_KEYS = new Set<string>([
   'analyticsConfig',
   // MeshWars forwarder: sends the radio's position to a third-party server.
   'meshwarsEnabled',
+  // #6523: solar monitoring sends every active node's rounded position to
+  // Open-Meteo; grid and refresh set how many calls that costs.
+  'solarMonitoringEnabled',
+  'solarMonitoringGridSize',
+  'solarMonitoringRefreshHours',
+  'solar_open_meteo_api_token',
   'meshwarsSourceId',
   'meshwarsBaseUrl',
   'meshwars_api_token',
+  // #6382: rewrites every stored node name; the Settings UI is admin-only too.
+  'nodeNameSanitizeEnabled',
+  'nodeNameSanitizeBuiltins',
+  'nodeNameSanitizeCustomPatterns',
+  'nodeNameSanitizePlaceholder',
+  // #6566: the server sends channel messages to this endpoint.
+  'aiSummaryBaseUrl',
+  'aiSummaryModel',
+  'ai_summary_api_token',
 ]);
 
 /**

@@ -13,6 +13,7 @@ import type { TimeFormat, DateFormat } from '../../contexts/SettingsContext';
 import type { MeshProtocol } from '../../utils/meshProtocol';
 import type { MentionRenderOptions } from '../../utils/linkRenderer';
 import { renderMessageWithLinks } from '../../utils/linkRenderer';
+import { isImageMessageText, previewMessageText } from '../../utils/imageMessage';
 import { formatMessageTime, formatRelativeTime } from '../../utils/datetime';
 import HopCountDisplay from '../HopCountDisplay';
 import LinkPreview from '../LinkPreview';
@@ -114,7 +115,7 @@ function ChannelMessageRowImpl({
                 {repliedMessage ? (
                   <>
                     <div className="reply-from">{names.short(repliedMessage.from)}</div>
-                    <div className="reply-text">{repliedMessage.text || t('channels.empty_message')}</div>
+                    <div className="reply-text">{previewMessageText(repliedMessage.text, t('messages.image_message', 'Image')) || t('channels.empty_message')}</div>
                   </>
                 ) : (
                   <div className="reply-text" style={{ fontStyle: 'italic', opacity: 0.6 }}>
@@ -155,6 +156,7 @@ function ChannelMessageRowImpl({
                     viaMqtt={msg.viaMqtt}
                     viaStoreForward={msg.viaStoreForward}
                     xeddsaSigned={msg.xeddsaSigned}
+                    isAutomation={msg.isAutomation}
                     onClick={() => actions.relayClick(msg, isMine ? 'sent' : 'received')}
                   />
                 </span>
@@ -241,7 +243,7 @@ function ChannelMessageRowImpl({
                   <UiIcon name="reaction" size={15} />
                 </button>
               )}
-              {canTranslate && msg.text && (
+              {canTranslate && msg.text && !isImageMessageText(msg.text) && (
                 <button
                   className="translate-button"
                   onClick={() => actions.translate(msg.id, msg.text)}

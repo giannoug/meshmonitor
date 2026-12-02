@@ -637,9 +637,6 @@
   "src/server/meshtasticManager.geofence.test.ts": {
     "@typescript-eslint/no-unused-vars": 5
   },
-  "src/server/meshtasticManager.timer-text.test.ts": {
-    "@typescript-eslint/no-unused-vars": 1
-  },
   "src/server/meshtasticManager.ts": {
     "@typescript-eslint/no-explicit-any": 167,
     "@typescript-eslint/no-unused-vars": 2,
@@ -1156,9 +1153,6 @@
   },
   "src/server/routes/waypoints.ts": {
     "@typescript-eslint/no-explicit-any": 10
-  },
-  "src/server/server.test.ts": {
-    "@typescript-eslint/no-unused-vars": 28
   },
   "src/server/services/appriseNotificationService.ts": {
     "@typescript-eslint/no-explicit-any": 5,

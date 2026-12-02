@@ -43,7 +43,20 @@ import SendsLine from '../patterns/SendsLine';
 import StateView from '../patterns/StateView';
 import SettingGroup from '../settings/kit/SettingGroup';
 import { useReadOnly } from '../settings/kit/useFieldRegistry';
-import { AutoNumber, AutoToggle, SavedLine } from '../settings/categories/autosave';
+import { AutoNumber, AutoSelect, AutoToggle, SavedLine } from '../settings/categories/autosave';
+import { useServerSettings } from '../settings/useAutosaveSetting';
+import KeyForm from './KeyForm';
+import { GRID_KM as SOLAR_GRID_KM } from '../../components/SolarMonitoringSettings';
+import {
+  DEFAULT_SOLAR_GRID_SIZE,
+  DEFAULT_SOLAR_REFRESH_HOURS,
+  FREE_DAILY_BUDGET,
+  SOLAR_GRID_SIZES,
+  SOLAR_REFRESH_HOURS,
+  callsPerDay,
+  freeTierCellCap,
+  pickSolarOption,
+} from '../../utils/solarGrid';
 import { useIsPhone } from '../shell/useIsPhone';
 import ServerFrame from './ServerFrame';
 import { useServerAccess } from './serverEntries';
@@ -611,39 +624,45 @@ function SolarLink() {
   );
 }
 
-const float = (fallback: number) => (raw?: string) => {
-  const n = raw === undefined ? NaN : parseFloat(raw);
-  return Number.isNaN(n) ? fallback : n;
-};
-const whole = (fallback: number) => (raw?: string) => {
-  const n = raw === undefined ? NaN : parseInt(raw, 10);
-  return Number.isNaN(n) ? fallback : n;
-};
-
 /**
- * Today's Solar Monitoring rows (SettingsTab), saved as you go with today's
- * stored format, fanned out to SettingsContext as today's Save did; Fetch
- * Estimates Now is today's one `POST /api/solar/trigger`.
+ * Today's Solar Monitoring rows (SettingsTab, Open-Meteo since #6523): the
+ * toggle, grid and refresh save as you go in today's stored format; the API
+ * key keeps its own Save (KeyForm). Refresh Now is today's one
+ * `POST /api/solar/refresh`. Admins get today's free-tier warning, from one
+ * read of `/api/solar/usage` (admin-only, no poll).
  */
 export function SolarRows() {
   const { t } = useTranslation();
   const s = useSettings();
-  const csrfFetch = useCsrfFetch();
+  const { isAdmin } = useServerAccess();
+  const { data = {} } = useServerSettings();
   const { showToast } = useToast();
-  const [fetching, setFetching] = useState(false);
-  const fetchNow = async () => {
-    setFetching(true);
+  const [starting, setStarting] = useState(false);
+  const usage = useQuery({
+    queryKey: ['solar', 'usage'],
+    queryFn: () => apiService.get<{ data?: { freeDailyBudget: number; cellsByGrid: Record<string, number> } }>('/api/solar/usage'),
+    enabled: isAdmin && s.solarMonitoringEnabled,
+    staleTime: Infinity,
+  });
+  const refreshNow = async () => {
+    if (starting) return;
+    setStarting(true);
     try {
-      const response = await csrfFetch(`${appBasename}/api/solar/trigger`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-      if (!response.ok) throw new Error('Failed to trigger solar estimate fetch');
-      showToast(t('settings.solar_fetch_success'), 'success');
+      await apiService.post('/api/solar/refresh', {});
+      showToast(t('settings.solar_refresh_started'), 'success');
     } catch (error) {
-      logger.error('Error triggering solar estimate fetch:', error);
-      showToast(t('settings.solar_fetch_failed'), 'error');
+      logger.error('Error starting solar refresh:', error);
+      showToast(t('settings.solar_refresh_failed'), 'error');
     } finally {
-      setFetching(false);
+      setStarting(false);
     }
   };
+  const grid = pickSolarOption(data.solarMonitoringGridSize, SOLAR_GRID_SIZES, DEFAULT_SOLAR_GRID_SIZE);
+  const hours = Number(pickSolarOption(data.solarMonitoringRefreshHours, SOLAR_REFRESH_HOURS, DEFAULT_SOLAR_REFRESH_HOURS));
+  const u = usage.data?.data;
+  const calls = u ? callsPerDay(u.cellsByGrid[grid] ?? 0, hours) : 0;
+  const budget = u?.freeDailyBudget ?? FREE_DAILY_BUDGET;
+  const overFreeTier = !!u && !(data.solar_open_meteo_api_token ?? '').trim() && calls > budget;
   return (
     <AutoToggle
         k="solarMonitoringEnabled"
@@ -651,9 +670,10 @@ export function SolarRows() {
         label={t('settings.solar_monitoring')}
         help={
           <>
-            {t('settings.solar_monitoring_description', { link: '' })}
-            <a className={pages.link} href="https://forecast.solar/" target="_blank" rel="noopener noreferrer">
-              Forecast.Solar
+            {t('settings.solar_open_meteo_description')} {t('settings.solar_privacy_note')}{' '}
+            {t('solar.credit_prefix')}{' '}
+            <a className={pages.link} href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">
+              Open-Meteo.com
             </a>
           </>
         }
@@ -663,16 +683,48 @@ export function SolarRows() {
         render={(on) =>
           on && (
             <>
-              <AutoNumber k="solarMonitoringLatitude" id="background-jobs.solarMonitoringLatitude" label={t('settings.solar_latitude')} help={t('settings.solar_latitude_description')} min={-90} max={90} step={0.0001} parse={float(0)} onSaved={s.setSolarMonitoringLatitude} />
-              <AutoNumber k="solarMonitoringLongitude" id="background-jobs.solarMonitoringLongitude" label={t('settings.solar_longitude')} help={t('settings.solar_longitude_description')} min={-180} max={180} step={0.0001} parse={float(0)} onSaved={s.setSolarMonitoringLongitude} />
-              <AutoNumber k="solarMonitoringAzimuth" id="background-jobs.solarMonitoringAzimuth" label={t('settings.solar_azimuth')} help={t('settings.solar_azimuth_description')} min={-180} max={180} step={1} parse={whole(0)} onSaved={s.setSolarMonitoringAzimuth} />
-              <AutoNumber k="solarMonitoringDeclination" id="background-jobs.solarMonitoringDeclination" label={t('settings.solar_declination')} help={t('settings.solar_declination_description')} min={0} max={90} step={1} parse={whole(30)} onSaved={s.setSolarMonitoringDeclination} />
+              <KeyForm
+                name={t('settings.solar_api_key_label')}
+                fields={[
+                  {
+                    k: 'solar_open_meteo_api_token',
+                    label: t('settings.solar_api_key_label'),
+                    help: t('settings.solar_api_key_description'),
+                    secret: true,
+                  },
+                ]}
+              />
+              <AutoSelect
+                k="solarMonitoringGridSize"
+                id="background-jobs.solarMonitoringGridSize"
+                label={t('settings.solar_grid_label')}
+                help={t('settings.solar_grid_description')}
+                options={SOLAR_GRID_SIZES.map((g) => ({ value: String(g), label: t('settings.solar_grid_option', { degrees: g, km: SOLAR_GRID_KM[String(g)] }) }))}
+                parse={(raw) => pickSolarOption(raw, SOLAR_GRID_SIZES, DEFAULT_SOLAR_GRID_SIZE)}
+              />
+              <AutoSelect
+                k="solarMonitoringRefreshHours"
+                id="background-jobs.solarMonitoringRefreshHours"
+                label={t('settings.solar_refresh_label')}
+                help={t('settings.solar_refresh_description')}
+                options={SOLAR_REFRESH_HOURS.map((h) => ({ value: String(h), label: t('settings.solar_refresh_option', { count: h }) }))}
+                parse={(raw) => pickSolarOption(raw, SOLAR_REFRESH_HOURS, DEFAULT_SOLAR_REFRESH_HOURS)}
+              />
+              {overFreeTier && (
+                <p className={pages.warn} role="alert">
+                  {t('settings.solar_budget_warning', {
+                    calls: calls.toLocaleString(),
+                    budget: budget.toLocaleString(),
+                    cap: freeTierCellCap(hours).toLocaleString(),
+                  })}
+                </p>
+              )}
               <div className={pages.infoRow}>
                 <span className={pages.infoText}>
-                  <span className={pages.infoHelp}>{t('settings.solar_fetch_description')}</span>
+                  <span className={pages.infoHelp}>{t('settings.solar_refresh_now_description')}</span>
                 </span>
-                <button type="button" className={pages.button} disabled={fetching} onClick={() => void fetchNow()}>
-                  {fetching ? t('settings.solar_fetching') : t('settings.solar_fetch_now')}
+                <button type="button" className={pages.button} disabled={starting} onClick={() => void refreshNow()}>
+                  {starting ? t('settings.solar_refresh_starting') : t('settings.solar_refresh_now')}
                 </button>
               </div>
             </>

@@ -345,6 +345,10 @@ export interface EnvironmentConfig {
   rateLimitAuth: number;
   rateLimitAuthProvided: boolean;
   rateLimitMessages: number;
+  /** ENABLE_MCP_SERVER: mount the read-only MCP server at /mcp (default off). */
+  mcpServerEnabled: boolean;
+  /** RATE_LIMIT_MCP: MCP requests per minute per IP (0 = unlimited). */
+  rateLimitMcp: number;
   rateLimitMessagesProvided: boolean;
   rateLimitTranslate: number;
   rateLimitTranslateProvided: boolean;
@@ -410,26 +414,18 @@ export function loadEnvironmentConfig(): EnvironmentConfig {
     baseUrlProvided = false;
   }
 
-  // Remove trailing slashes
-  if (baseUrl.endsWith('/')) {
-    baseUrl = baseUrl.slice(0, -1);
-  }
+  // Remove all trailing slashes (`/foo//` -> `/foo`, `//` -> '')
+  baseUrl = baseUrl.replace(/\/+$/, '');
 
   // Validate URL path segments
   if (baseUrl) {
     const segments = baseUrl.split('/').filter(Boolean);
     const validSegment = /^[a-zA-Z0-9-_]+$/;
 
-    // Check each segment for path traversal or invalid characters
+    // Check each segment for invalid characters. A `..` segment cannot reach
+    // this point: baseUrl starts with '/' by now, so every `..` segment is
+    // preceded by '/' and the `/..` traversal check above already rejected it.
     for (const segment of segments) {
-      // Reject segments that are exactly '..'
-      if (segment === '..') {
-        logger.error(`Invalid BASE_URL: path traversal segment detected. Using default.`);
-        baseUrl = '';
-        baseUrlProvided = false;
-        break;
-      }
-
       if (!validSegment.test(segment)) {
         logger.warn(`BASE_URL contains invalid characters in segment: ${segment}. Only alphanumeric, hyphens, and underscores are allowed.`);
       }
@@ -754,6 +750,8 @@ export function loadEnvironmentConfig(): EnvironmentConfig {
   // Defaults: API=1000/15min (~1req/sec), Auth=5/15min, Messages=30/min, Translate=30/min
   const rateLimitApi = parseRateLimit('RATE_LIMIT_API', process.env.RATE_LIMIT_API, nodeEnv.value === 'development' ? 10000 : 1000);
   const rateLimitAuth = parseRateLimit('RATE_LIMIT_AUTH', process.env.RATE_LIMIT_AUTH, nodeEnv.value === 'development' ? 100 : 5);
+  const mcpServerEnabled = parseBoolean('ENABLE_MCP_SERVER', process.env.ENABLE_MCP_SERVER, false);
+  const rateLimitMcp = parseRateLimit('RATE_LIMIT_MCP', process.env.RATE_LIMIT_MCP, nodeEnv.value === 'development' ? 600 : 120);
   const rateLimitMessages = parseRateLimit('RATE_LIMIT_MESSAGES', process.env.RATE_LIMIT_MESSAGES, nodeEnv.value === 'development' ? 100 : 30);
   const rateLimitTranslate = parseRateLimit('RATE_LIMIT_TRANSLATE', process.env.RATE_LIMIT_TRANSLATE, nodeEnv.value === 'development' ? 120 : 30);
 
@@ -1063,6 +1061,8 @@ export function loadEnvironmentConfig(): EnvironmentConfig {
     rateLimitAuth: rateLimitAuth.value,
     rateLimitAuthProvided: rateLimitAuth.wasProvided,
     rateLimitMessages: rateLimitMessages.value,
+    mcpServerEnabled: mcpServerEnabled.value,
+    rateLimitMcp: rateLimitMcp.value,
     rateLimitMessagesProvided: rateLimitMessages.wasProvided,
     rateLimitTranslate: rateLimitTranslate.value,
     rateLimitTranslateProvided: rateLimitTranslate.wasProvided,

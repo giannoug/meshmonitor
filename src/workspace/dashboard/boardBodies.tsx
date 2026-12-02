@@ -35,7 +35,6 @@ export interface ChartEnv {
   globalTimeRange: [number, number] | null;
   globalMinTime: number | undefined;
   onDataLoaded(key: string, data: TelemetryData[]): void;
-  solarEstimates: Map<number, number>;
   solarMonitoringEnabled?: boolean;
   /** The device's chart display settings (install-wide); absent: none offered. */
   showSolar?(f: FavoriteChart): boolean;
@@ -64,7 +63,6 @@ export function renderChart(f: FavoriteChart, env: ChartEnv): ReactNode {
       {...p}
       temperatureUnit={env.temperatureUnit}
       globalMinTime={env.globalMinTime}
-      solarEstimates={env.solarEstimates}
       onDataLoaded={env.onDataLoaded}
       showSolar={env.showSolar?.(f) ?? false}
       onToggleSolar={env.onToggleSolar}

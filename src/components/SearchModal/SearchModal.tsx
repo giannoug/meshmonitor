@@ -2,6 +2,8 @@ import React, { useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { highlightText as highlight, useMessageSearch, type SearchResult } from './useMessageSearch';
 import './SearchModal.css';
+import { isImageMessageText } from '../../utils/imageMessage';
+import { formatSenderLabel } from '../../utils/nodeHelpers';
 
 // Reticulum has no messaging surface in Phase 1b (messaging is Phase 2/3
 // scope per the build spec), so no 'reticulum' branch is added here — doing
@@ -79,7 +81,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
     }
     if (result.toNodeId) {
       const node = nodes.find(n => n.nodeId === result.toNodeId);
-      return t('search.dm_label', { name: node?.longName ?? result.toNodeId });
+      return t('search.dm_label', { name: node?.longName || node?.shortName || result.toNodeId });
     }
     return '';
   };
@@ -87,7 +89,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   const getSenderName = (result: SearchResult): string => {
     if (result.fromNodeId) {
       const node = nodes.find(n => n.nodeId === result.fromNodeId);
-      if (node) return `${node.longName} (${node.shortName})`;
+      if (node) return formatSenderLabel(node.longName, node.shortName, node.nodeId);
       return result.fromNodeId;
     }
     return '';
@@ -182,7 +184,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                 <option value="">{t('search.scope_all')}</option>
                 {nodes.map(node => (
                   <option key={node.nodeId} value={node.nodeId}>
-                    {node.longName} ({node.shortName})
+                    {formatSenderLabel(node.longName, node.shortName, node.nodeId)}
                   </option>
                 ))}
               </select>
@@ -245,7 +247,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                       </span>
                     </div>
                     <div className="search-result-text">
-                      {highlightText(result.text, query)}
+                      {isImageMessageText(result.text) ? t('messages.image_message', 'Image') : highlightText(result.text, query)}
                     </div>
                   </div>
                 ))}

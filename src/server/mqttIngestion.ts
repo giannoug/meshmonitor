@@ -11,6 +11,7 @@
  * Other port numbers are skipped.
  */
 
+import { mqttConsentStamp } from './utils/mqttConsentCapture.js';
 import meshtasticProtobufService from './meshtasticProtobufService.js';
 import { channelDecryptionService } from './services/channelDecryptionService.js';
 import { dataEventEmitter, type TelemetryEventMeta } from './services/dataEventEmitter.js';
@@ -21,6 +22,8 @@ import { autoDeleteByDistanceService } from './services/autoDeleteByDistanceServ
 import { aircraftAgeOutService } from './services/aircraftAgeOutService.js';
 import databaseService from '../services/database.js';
 import { isBlankMacAddr } from '../utils/nodeFieldBlanks.js';
+import { isMqttNativeEcho } from './services/mqttNative/mqttNativeState.js';
+import { decryptPkiDmToMqttNativeIdentity, isPkiDmToMqttNativeIdentity } from './services/mqttNative/mqttNativeReceive.js';
 
 /**
  * Public Meshtastic channels that ship with the default key. Used to
@@ -93,6 +96,7 @@ import {
   getStoreForwardRequestResponseName,
   CHANNEL_DB_OFFSET,
   TransportMechanism,
+  readIsAutomationBit,
 } from './constants/meshtastic.js';
 import { calculateDistance } from '../utils/distance.js';
 import { buildRoutePositionsSnapshot } from './utils/tracerouteSnapshot.js';
@@ -202,7 +206,8 @@ export interface MqttIngestionInput {
 
 export interface MqttIngestionResult {
   ingested: boolean;
-  reason?: 'no-packet' | 'no-decoded' | 'encrypted' | 'unsupported-portnum' | 'ignored' | 'geo-ignored' | 'distance' | 'decode-error';
+  /** `own-echo`: our own MQTT-native publish coming back on the same source (#4305). */
+  reason?: 'no-packet' | 'no-decoded' | 'encrypted' | 'unsupported-portnum' | 'ignored' | 'geo-ignored' | 'distance' | 'decode-error' | 'own-echo';
   portnum?: number;
 }
 
@@ -276,6 +281,21 @@ async function ingestServiceEnvelopeInner(input: MqttIngestionInput): Promise<Mq
   const { sourceId, envelope, filter } = input;
   const packet = envelope.packet;
   if (!packet) return { ingested: false, reason: 'no-packet' };
+
+  // #4305: a PKI DM addressed to this source's own MQTT-native node (a reply
+  // to a DM we sent). Opened with our private key before channel decrypt.
+  if (!packet.decoded && isPkiDmToMqttNativeIdentity(sourceId, packet)) {
+    const dm = await decryptPkiDmToMqttNativeIdentity(sourceId, packet);
+    if (dm) {
+      (packet as { decoded?: Record<string, unknown> }).decoded = {
+        portnum: dm.portnum,
+        payload: dm.payload,
+        emoji: dm.emoji,
+        replyId: dm.replyId,
+        bitfield: dm.bitfield,
+      };
+    }
+  }
 
   // Server-side channel decryption — mirror the TCP path in
   // `meshtasticManager.processMeshPacket`. Public MQTT brokers republish
@@ -705,6 +725,8 @@ async function ingestServiceEnvelopeInner(input: MqttIngestionInput): Promise<Mq
         replyId,
         createdAt: nowMs,
         sourcePath: 'mqtt_bridge',
+        // Data.bitfield bit 2 (#6449); NULL when the bitfield is absent.
+        isAutomation: readIsAutomationBit(decodedAny.bitfield as number | null | undefined) ?? undefined,
       } as DbMessage;
       (msg as any).sourceId = sourceId;
       // Use the repo's per-source insert — the `databaseService.insertMessage`
@@ -856,8 +878,43 @@ async function ingestServiceEnvelopeInner(input: MqttIngestionInput): Promise<Mq
  * inner run, server-decrypted copies correctly record `decryptedBy:'server'`
  * and their resolved portnum/preview.
  */
+/**
+ * #5156: record the `ok_to_mqtt` bit of one ingested envelope on the sender's
+ * node row. Runs after ingest so the server-side decrypt above has already
+ * put the originator's bitfield on `packet.decoded`. UPDATE-only: if the node
+ * row is not written yet (fire-and-forget upserts), the next packet records it.
+ */
+async function recordEnvelopeMqttConsent(input: MqttIngestionInput): Promise<void> {
+  const packet = input.envelope.packet;
+  if (!packet || typeof packet.from !== 'number') return;
+  const stamp = mqttConsentStamp({
+    transportMechanism: TransportMechanism.MQTT,
+    arrivedViaMqtt: true,
+    bitfield: packet.decoded?.bitfield,
+    heardSec: resolveLastHeardSec(packet.rxTime, Date.now()),
+  });
+  if (stamp.mqttOkToMqtt === undefined || stamp.mqttOkToMqttAt === undefined) return;
+  await databaseService.nodes.recordMqttConsent(packet.from >>> 0, input.sourceId, stamp.mqttOkToMqtt, stamp.mqttOkToMqttAt);
+}
+
 export async function ingestServiceEnvelope(input: MqttIngestionInput): Promise<MqttIngestionResult> {
+  // #4305 feedback-loop guard: a packet this same source just published as its
+  // MQTT-native identity, coming back from the broker. It is already stored
+  // (as a sent message) and must not be stored again or re-enter the event
+  // bus. Logged to the packet monitor, nothing else.
+  const echoPacket = input.envelope.packet;
+  if (echoPacket && isMqttNativeEcho(input.sourceId, echoPacket.from, echoPacket.id)) {
+    const echo: MqttIngestionResult = { ingested: false, reason: 'own-echo' };
+    void mqttPacketLogService.logEnvelope(input.sourceId, input.envelope, echo, input.topic, input.localGatewayNodeNum);
+    return echo;
+  }
   const result = await ingestServiceEnvelopeInner(input);
+  // #5156: remember the sender's ok_to_mqtt bit on this source, for the opt-in
+  // anonymous-viewer filter. Only for packets the node table took; an
+  // unreadable bitfield records nothing (unknown consent stays unknown).
+  if (result.ingested) {
+    void recordEnvelopeMqttConsent(input).catch(err => logger.debug('MQTT consent record failed:', err));
+  }
   void mqttPacketLogService.logEnvelope(
     input.sourceId,
     input.envelope,

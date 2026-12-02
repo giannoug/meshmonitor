@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import databaseService from '../../services/database.js';
+import { walkaboutService } from '../services/walkaboutService.js';
+import { forgetMqttNativeIdentity } from '../services/mqttNative/mqttNativeState.js';
 import { requirePermission, optionalAuth } from '../auth/authMiddleware.js';
 import { MeshCoreMqttManager, type MeshCoreMqttSourceConfig } from '../meshcoreMqttManager.js';
 import { logger } from '../../utils/logger.js';
@@ -9,14 +11,23 @@ import { MeshtasticManager } from '../meshtasticManager.js';
 import { meshcoreConfigFromSource, ensureMeshCoreManagerStarted } from '../meshcoreConfig.js';
 import { MeshCoreManager } from '../meshcoreManager.js';
 import { reticulumConfigFromSource, ensureReticulumManagerStarted, preserveReticulumManagedConfig } from '../reticulumConfig.js';
-import { isMeshCoreManager, isMeshCoreMqttManager, isMeshtasticManager, isMqttBridgeManager, isReticulumManager } from '../sourceManagerTypes.js';
+import { isMeshCoreManager, isMeshCoreMqttBrokerManager, isMeshCoreMqttManager, isMeshtasticManager, isMqttBridgeManager, isReticulumManager } from '../sourceManagerTypes.js';
+import {
+  findBrokerPortConflict,
+  restartMeshCoreMqttBrokerManager,
+  startMeshCoreMqttBrokerManager,
+} from '../meshcoreMqttBrokerSource.js';
+import { validateMeshCoreBrokerConfig } from '../services/meshcoreMqttBrokerConfig.js';
 import { loRaCenterFrequencyMhz, REGION_SHORT_NAME } from '../../utils/loraFrequency.js';
 import { isMqttProxyLinkMisconfigured } from '../../utils/mqttProxyLink.js';
 import { MqttBrokerManager, MAX_HOP_LIMIT, type MqttBrokerSourceConfig } from '../mqttBrokerManager.js';
 import { MAX_RAISE_TARGET, RAISEABLE_PORTNUMS } from '../mqttHopLimitPolicy.js';
+import { MAX_TOPIC_REWRITE_RULES } from '../constants/mqttBridge.js';
+import { stripTrailingSlashes } from '../utils/stripTrailingSlashes.js';
 import { MqttBridgeManager, normalizeBridgeClientId, type MqttBridgeSourceConfig } from '../mqttBridgeManager.js';
 import waypointRoutes from './waypoints.js';
 import observerRoutes from './sourceObserverRoutes.js';
+import meshcoreBrokerRoutes from './meshcoreBrokerRoutes.js';
 import aircraftFlightMatchRoutes from './aircraftFlightMatchRoutes.js';
 import pkiExchangeStateRoutes from './pkiExchangeStateRoutes.js';
 import mapMarkerRoutes from './mapMarkerRoutes.js';
@@ -53,16 +64,25 @@ import {
   resolveSourceConfigAudience,
   type SourceConfigAudience,
 } from '../utils/sourceConfigRedaction.js';
+import { loadMqttConsentHiddenSet, dropMessagesNamingHiddenNodes } from '../utils/mqttConsentVisibility.js';
+import { deleteCoverageImportsForSource } from '../services/coverageImportService.js';
 
+
+/**
+ * A `meshcore_mqtt` source's optional own-node observer (#6532): blank, or a
+ * 64-character hex public key. The broker source checks its own copy in
+ * `validateMeshCoreBrokerConfig`, against its allowlist.
+ */
+function localObserverKeyError(config: unknown): string | null {
+  const key = (config as { localObserverKey?: unknown } | null | undefined)?.localObserverKey;
+  if (key === undefined || key === null || key === '') return null;
+  if (typeof key !== 'string' || !/^[0-9a-fA-F]{64}$/.test(key.trim())) {
+    return 'localObserverKey must be a 64-character hex public key';
+  }
+  return null;
+}
 const router = Router();
 
-// Linear-time trailing-slash strip. Replaces `.replace(/\/+$/, '')` which
-// CodeQL flags as polynomial-ReDoS on user-controlled input (js/polynomial-redos).
-function stripTrailingSlashes(s: string): string {
-  let end = s.length;
-  while (end > 0 && s.charCodeAt(end - 1) === 0x2f) end--;
-  return end === s.length ? s : s.slice(0, end);
-}
 
 // Validate virtualNode config nested inside a source config blob.
 // Returns null on success, or { status, error } on failure.
@@ -540,12 +560,46 @@ function validateMqttBridgeClientId(config: Record<string, any>): string | null 
  * (#5414, absent ⇒ uplink automation sends as before).
  */
 function validateMqttBridgeIgnoreOkToMqtt(config: Record<string, any>): string | null {
-  for (const key of ['ignoreOkToMqtt', 'dropAutomationUplinks', 'skipRaise', 'relayOtherBridges'] as const) {
+  for (const key of ['ignoreOkToMqtt', 'dropAutomationUplinks', 'skipRaise', 'relayOtherBridges', 'uplinkRewriteFanOut'] as const) {
     const value = config?.[key];
     if (value === undefined || value === null) continue;
     if (typeof value !== 'boolean') {
       return `mqtt_bridge ${key} must be a boolean`;
     }
+  }
+  return null;
+}
+
+/**
+ * Validate the fields an mqtt_broker cannot start without: `listener.port`,
+ * `auth.username` / `auth.password`, and the synthetic `gateway` identity.
+ * The dashboard form always sends them; an API caller that left one out got
+ * a saved row whose manager threw on start (reading `gateway.nodeNum` of
+ * undefined), taking its bridges down with it.
+ *
+ * Returns an error message string if invalid, or null if OK.
+ */
+function validateMqttBrokerCore(config: Record<string, any>): string | null {
+  const port = config.listener?.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return 'mqtt_broker listener.port must be an integer between 1 and 65535';
+  }
+  const auth = config.auth;
+  if (!auth || typeof auth !== 'object' || typeof auth.username !== 'string' || !auth.username.trim()) {
+    return 'mqtt_broker auth.username is required';
+  }
+  if (typeof auth.password !== 'string' || !auth.password) {
+    return 'mqtt_broker auth.password is required';
+  }
+  const gw = config.gateway;
+  if (!gw || typeof gw !== 'object') {
+    return 'mqtt_broker gateway is required';
+  }
+  if (!Number.isInteger(gw.nodeNum) || gw.nodeNum < 0 || gw.nodeNum > 0xffffffff) {
+    return 'mqtt_broker gateway.nodeNum must be an unsigned 32-bit integer';
+  }
+  if (typeof gw.nodeId !== 'string' || !/^![0-9a-f]{8}$/i.test(gw.nodeId)) {
+    return 'mqtt_broker gateway.nodeId must look like !0123abcd';
   }
   return null;
 }
@@ -649,12 +703,8 @@ function validateMqttBridgeRewrites(config: Record<string, any>): string | null 
   const isAttached =
     typeof config.brokerSourceId === 'string' && config.brokerSourceId.trim() !== '';
   const checkOne = (label: string, rule: unknown): string | null => {
-    if (rule === undefined || rule === null) return null;
-    if (typeof rule !== 'object' || Array.isArray(rule)) {
+    if (rule === null || typeof rule !== 'object' || Array.isArray(rule)) {
       return `${label} must be an object with from and to string fields`;
-    }
-    if (!isAttached) {
-      return `${label} requires a parent broker — standalone bridges cannot rewrite topics`;
     }
     const r = rule as { from?: unknown; to?: unknown };
     if (typeof r.from !== 'string' || typeof r.to !== 'string') {
@@ -673,9 +723,40 @@ function validateMqttBridgeRewrites(config: Record<string, any>): string | null 
     }
     return null;
   };
+  // #6516: a direction holds one rule (legacy object) or a list of them.
+  const checkDirection = (key: string, value: unknown, uniqueFrom: boolean): string | null => {
+    if (value === undefined || value === null) return null;
+    const isList = Array.isArray(value);
+    const rules: unknown[] = isList ? value : [value];
+    if (rules.length === 0) return null;
+    if (!isAttached) {
+      return `${key} requires a parent broker — standalone bridges cannot rewrite topics`;
+    }
+    if (rules.length > MAX_TOPIC_REWRITE_RULES) {
+      return `${key} allows at most ${MAX_TOPIC_REWRITE_RULES} rules`;
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < rules.length; i++) {
+      const label = isList ? `${key}[${i}]` : key;
+      const err = checkOne(label, rules[i]);
+      if (err) return err;
+      const r = rules[i] as { from: string; to: string };
+      const from = stripTrailingSlashes(r.from.trim());
+      const id = uniqueFrom ? from : `${from}\n${stripTrailingSlashes(r.to.trim())}`;
+      if (seen.has(id)) {
+        return uniqueFrom
+          ? `${label}.from repeats an earlier rule — each downlink prefix may appear once`
+          : `${label} repeats an earlier rule`;
+      }
+      seen.add(id);
+    }
+    return null;
+  };
   return (
-    checkOne('downlinkTopicRewrite', config.downlinkTopicRewrite) ??
-    checkOne('uplinkTopicRewrite', config.uplinkTopicRewrite)
+    checkDirection('downlinkTopicRewrite', config.downlinkTopicRewrite, true) ??
+    // Uplink may repeat a `from`: that is how one local prefix reaches
+    // several upstream branches (primary first, or all with fan-out).
+    checkDirection('uplinkTopicRewrite', config.uplinkTopicRewrite, false)
   );
 }
 
@@ -956,8 +1037,15 @@ router.post('/', requirePermission('sources', 'write'), async (req: Request, res
     if (!name || typeof name !== 'string') {
       return res.status(400).json({ error: 'name is required and must be a string' });
     }
-    if (!['meshtastic_tcp', 'mqtt_broker', 'mqtt_bridge', 'meshcore', 'meshcore_mqtt', 'reticulum'].includes(type)) {
-      return res.status(400).json({ error: 'type must be meshtastic_tcp, mqtt_broker, mqtt_bridge, meshcore, meshcore_mqtt, or reticulum' });
+    if (!['meshtastic_tcp', 'mqtt_broker', 'mqtt_bridge', 'meshcore', 'meshcore_mqtt', 'meshcore_mqtt_broker', 'reticulum'].includes(type)) {
+      return res.status(400).json({ error: 'type must be meshtastic_tcp, mqtt_broker, mqtt_bridge, meshcore, meshcore_mqtt, meshcore_mqtt_broker, or reticulum' });
+    }
+
+    // Embedded MeshCore MQTT broker (#6197): listener, auth and limits are all
+    // structural, so a bad config is refused before anything is stored.
+    if (type === 'meshcore_mqtt_broker') {
+      const brokerErr = await validateMeshCoreBrokerSave(config, undefined);
+      if (brokerErr) return fail(res, brokerErr.status, brokerErr.code, brokerErr.message);
     }
 
     // meshcore_mqtt (#5040) ingests from an Analyzer Observer broker and has no
@@ -970,6 +1058,8 @@ router.post('/', requirePermission('sources', 'write'), async (req: Request, res
       if (typeof config?.region !== 'string' || config.region.trim() === '') {
         return res.status(400).json({ error: 'region is required for a meshcore_mqtt source' });
       }
+      const localKeyErr = localObserverKeyError(config);
+      if (localKeyErr) return fail(res, 400, 'INVALID_LOCAL_OBSERVER_KEY', localKeyErr);
     }
 
     // mqtt_bridge may optionally attach to a parent mqtt_broker. When
@@ -1020,6 +1110,8 @@ router.post('/', requirePermission('sources', 'write'), async (req: Request, res
     // the validator then never has to reason about a null config, so adding a
     // field read to it later can't turn into a TypeError.
     if (type === 'mqtt_broker') {
+      const coreErr = validateMqttBrokerCore(config);
+      if (coreErr) return fail(res, 400, 'INVALID_BROKER_CONFIG', coreErr);
       const hopErr =
         validateMqttBrokerHopLimitOverride(config) ?? validateMqttBrokerHopLimitPolicy(config);
       if (hopErr) {
@@ -1158,6 +1250,12 @@ router.post('/', requirePermission('sources', 'write'), async (req: Request, res
       } catch (err) {
         logger.warn(`Could not start MeshCore MQTT manager for new source ${source.id}:`, err);
       }
+    } else if (source.enabled && source.type === 'meshcore_mqtt_broker' && cfgForStart?.autoConnect !== false) {
+      try {
+        await startMeshCoreMqttBrokerManager(source);
+      } catch (err) {
+        logger.warn(`Could not start MeshCore MQTT broker for new source ${source.id}:`, err);
+      }
     } else if (source.enabled && (source.type === 'mqtt_broker' || source.type === 'mqtt_bridge')) {
       try {
         const manager = buildMqttManagerForSource(
@@ -1204,6 +1302,37 @@ function sameStoredConfig(a: unknown, b: unknown): boolean {
  * in at construction, and a new manager is also what clears an auth stop (five
  * rejected logins in a row). Returns false when the config is incomplete.
  */
+/**
+ * Validate a `meshcore_mqtt_broker` config on create or save (#6197): shape and
+ * limits, a free listener port, and (MySQL only) the varchar(4096) config
+ * column, which a long observer allowlist can outgrow. Refusing beats the
+ * silent truncation the column would otherwise apply.
+ */
+async function validateMeshCoreBrokerSave(
+  config: unknown,
+  sourceId: string | undefined,
+): Promise<{ status: number; code: string; message: string } | null> {
+  const err = validateMeshCoreBrokerConfig(config);
+  if (err) return { status: 400, code: 'INVALID_BROKER_CONFIG', message: err };
+  const port = (config as { listener: { port: number } }).listener.port;
+  const conflict = await findBrokerPortConflict(port, sourceId);
+  if (conflict) {
+    return {
+      status: 409,
+      code: 'PORT_IN_USE',
+      message: `Port ${port} is already used by the broker source "${conflict.name}"`,
+    };
+  }
+  if (databaseService.drizzleDbType === 'mysql' && Buffer.byteLength(JSON.stringify(config), 'utf8') > 4096) {
+    return {
+      status: 400,
+      code: 'CONFIG_TOO_LARGE',
+      message: 'This broker config is too large to store on MySQL (4096 bytes). Shorten the observer allowlists or remove a forwarding target.',
+    };
+  }
+  return null;
+}
+
 async function restartMeshCoreMqttManager(
   source: { id: string; name: string; config: unknown },
 ): Promise<boolean> {
@@ -1306,6 +1435,15 @@ router.put('/:id', requirePermission('sources', 'write'), async (req: Request, r
         return fail(res, observerErr.status, observerErr.code, observerErr.error);
       }
 
+      if (existing.type === 'meshcore_mqtt_broker') {
+        const brokerErr = await validateMeshCoreBrokerSave(config, existing.id);
+        if (brokerErr) return fail(res, brokerErr.status, brokerErr.code, brokerErr.message);
+      }
+      if (existing.type === 'meshcore_mqtt') {
+        const localKeyErr = localObserverKeyError(config);
+        if (localKeyErr) return fail(res, 400, 'INVALID_LOCAL_OBSERVER_KEY', localKeyErr);
+      }
+
       // Validate mqtt_bridge topic rewrites (#3166) against the post-save
       // config.
       if (existing.type === 'mqtt_bridge') {
@@ -1333,6 +1471,8 @@ router.put('/:id', requirePermission('sources', 'write'), async (req: Request, r
 
       // Validate the mqtt_broker downlink hop-limit override (#4081).
       if (existing.type === 'mqtt_broker') {
+        const coreErr = validateMqttBrokerCore(config);
+        if (coreErr) return fail(res, 400, 'INVALID_BROKER_CONFIG', coreErr);
         const hopErr =
         validateMqttBrokerHopLimitOverride(config) ?? validateMqttBrokerHopLimitPolicy(config);
         if (hopErr) {
@@ -1445,6 +1585,19 @@ router.put('/:id', requirePermission('sources', 'write'), async (req: Request, r
     } else if (wasEnabled && !isNowEnabled) {
       // Newly disabled: stop manager in the unified registry (no-op when not registered).
       await sourceManagerRegistry.removeManager(source.id);
+    } else if (isNowEnabled && source.type === 'meshcore_mqtt_broker' && (!wasEnabled || config !== undefined)) {
+      // Embedded MeshCore MQTT broker (#6197). A save rebuilds the listener;
+      // nothing here is a safety timer (it never transmits), so a restart
+      // re-arms nothing.
+      try {
+        if (!newAutoConnect) {
+          await sourceManagerRegistry.removeManager(source.id);
+        } else if (!(await restartMeshCoreMqttBrokerManager(source))) {
+          logger.warn(`MeshCore MQTT broker ${source.id} saved with an unusable config; not listening`);
+        }
+      } catch (err) {
+        logger.warn(`Could not restart MeshCore MQTT broker ${source.id}:`, err);
+      }
     } else if (isNowEnabled && source.type === 'meshcore_mqtt' && (!wasEnabled || config !== undefined)) {
       // MeshCore MQTT ingest (#5596): newly enabled, or config saved while
       // enabled. Before this branch a save changed the stored config and left
@@ -1779,6 +1932,23 @@ router.delete('/:id', requirePermission('sources', 'write'), async (req: Request
       logger.warn(`Failed to purge settings for deleted source ${req.params.id}:`, settingsError);
     }
 
+    // #5891: walkabout sessions, samples and receptions belong to the source.
+    // Source delete removes them (purge nodes does not). Best-effort.
+    try {
+      await databaseService.coverageWalkabout.deleteForSource(req.params.id);
+      walkaboutService.forgetSource(req.params.id);
+    } catch (walkaboutError) {
+      logger.warn(`Failed to purge walkabout data for deleted source ${req.params.id}:`, walkaboutError);
+    }
+
+    // #5891 P3: imported coverage rows survive the node purge above (imports are
+    // user data); a deleted source has no retention sweep, so remove them here.
+    try {
+      await deleteCoverageImportsForSource(req.params.id);
+    } catch (importError) {
+      logger.warn(`Failed to purge coverage imports for deleted source ${req.params.id}:`, importError);
+    }
+
     // #5245: a deleted source can no longer be the default Meshtastic source.
     // The registry already falls back to Automatic (its manager is gone);
     // clearing the stored id keeps Settings from showing a source that no
@@ -1804,6 +1974,11 @@ router.delete('/:id', requirePermission('sources', 'write'), async (req: Request
       ['Analyzer Observer key', () => databaseService.meshcoreObserverKeys.deleteBySourceId(req.params.id)],
       ['Analyzer Observer credentials', () => databaseService.meshcoreObserverCredentials.deleteBySourceId(req.params.id)],
       ['PKI DM key', () => databaseService.sourcePkiKeys.deleteBySourceId(req.params.id)],
+      // #4305: the MQTT-native send identity (sealed private key + send state).
+      ['MQTT-native identity', async () => {
+        await databaseService.mqttNativeIdentities.deleteBySourceId(req.params.id);
+        forgetMqttNativeIdentity(req.params.id);
+      }],
       // #6195: the auto-captured MeshCore Companion device identity key.
       ['MeshCore device key', () => databaseService.meshcoreSourcePkiKeys.deleteBySourceId(req.params.id)],
       // The source's channel slots hold their PSKs in the clear
@@ -1853,6 +2028,13 @@ router.delete('/:id', requirePermission('sources', 'write'), async (req: Request
       await databaseService.meshcoreTraceRuns.deleteBySourceId(req.params.id);
     } catch (traceRunsError) {
       logger.warn(`Failed to purge MeshCore trace runs for deleted source ${req.params.id}:`, traceRunsError);
+    }
+
+    // #6634: the source's MeshCore DM path-attempt log (path suggester learning).
+    try {
+      await databaseService.meshcoreDmPathAttempts.deleteBySourceId(req.params.id);
+    } catch (dmPathError) {
+      logger.warn(`Failed to purge MeshCore DM path attempts for deleted source ${req.params.id}:`, dmPathError);
     }
 
     // #6274: the source's MeshCore neighbour-watch ledger. Deleting the source
@@ -2282,7 +2464,12 @@ router.get('/:id/messages', requirePermission('messages', 'read', { sourceIdFrom
     // filters them out anyway (they render from the `traceroutes` table);
     // letting them occupy slots in the capped window evicts real DMs
     // (issue #2741).
-    const messages = await databaseService.messages.getMessages(limit, offset, source.id, [PortNum.TRACEROUTE_APP]);
+    // #5156: an anonymous caller loses messages from/to consent-hidden nodes.
+    const messages = dropMessagesNamingHiddenNodes(
+      await databaseService.messages.getMessages(limit, offset, source.id, [PortNum.TRACEROUTE_APP]),
+      await loadMqttConsentHiddenSet(req.user, [source.id]),
+      source.id,
+    );
     res.json(messages);
   } catch (error) {
     logger.error('Error fetching messages for source:', error);
@@ -2316,14 +2503,17 @@ router.get('/:id/messages/:messageId/events', optionalAuth(), requirePermission(
 router.get('/:id/messages/:messageId/heard-by', optionalAuth(), requirePermission('messages', 'read', { sourceIdFrom: 'params.id' }), async (req: Request, res: Response) => {
   try {
     const sourceId = req.params.id;
-    const [rows, nodes] = await Promise.all([
+    const [rows, nodes, hidden] = await Promise.all([
       databaseService.meshtasticHeardRepeaters.getHeardRepeatersForMessage(req.params.messageId, sourceId),
       databaseService.nodes.getAllNodes(sourceId),
+      // #5156: an anonymous caller gets no consent-hidden node as a candidate.
+      loadMqttConsentHiddenSet(req.user, [sourceId]),
     ]);
 
     const heardBy = rows.map((row) => {
       const candidates = nodes
         .filter((node) => (Number(node.nodeNum) & 0xFF) === row.relayByte)
+        .filter((node) => !hidden.hides(sourceId, node.nodeNum))
         .map((node) => ({
           nodeNum: Number(node.nodeNum),
           longName: node.longName ?? undefined,
@@ -2444,13 +2634,14 @@ router.post('/:id/connect', requirePermission('sources', 'write'), async (req: R
       source.type !== 'meshcore' &&
       source.type !== 'reticulum' &&
       source.type !== 'meshcore_mqtt' &&
+      source.type !== 'meshcore_mqtt_broker' &&
       source.type !== 'mqtt_bridge'
     ) {
       return fail(
         res,
         400,
         'CONNECT_NOT_SUPPORTED',
-        'Manual connect is only supported for meshtastic_tcp, meshcore, meshcore_mqtt, mqtt_bridge, and reticulum sources',
+        'Manual connect is only supported for meshtastic_tcp, meshcore, meshcore_mqtt, meshcore_mqtt_broker, mqtt_bridge, and reticulum sources',
       );
     }
     if (source.type === 'mqtt_bridge') {
@@ -2472,6 +2663,17 @@ router.post('/:id/connect', requirePermission('sources', 'write'), async (req: R
       }
       const bridge = buildMqttManagerForSource(source.id, source.name, 'mqtt_bridge', source.config);
       await sourceManagerRegistry.addManager(bridge);
+      return res.json({ success: true });
+    }
+    if (source.type === 'meshcore_mqtt_broker') {
+      // Embedded MeshCore MQTT broker (#6197): a listening broker is left alone.
+      const existingMgr = sourceManagerRegistry.getManager(source.id);
+      if (existingMgr && isMeshCoreMqttBrokerManager(existingMgr) && existingMgr.isConnected()) {
+        return res.json({ success: true, alreadyRunning: true });
+      }
+      if (!(await restartMeshCoreMqttBrokerManager(source))) {
+        return fail(res, 400, 'INCOMPLETE_CONFIG', 'MeshCore MQTT broker source has an unusable config');
+      }
       return res.json({ success: true });
     }
     if (source.type === 'meshcore_mqtt') {
@@ -2573,8 +2775,14 @@ router.post('/:id/disconnect', requirePermission('sources', 'write'), async (req
       // REMOVED from the registry on disconnect (build spec §3.6/§7 risk 2):
       // read routes (`/reticulum/*`) serve from the DB and tolerate an absent
       // manager, so there is no "unaddressable source" concern here.
-      if (!sourceManagerRegistry.getManager(source.id)) {
+      const existingRtMgr = sourceManagerRegistry.getManager(source.id);
+      if (!existingRtMgr) {
         return res.json({ success: true, alreadyStopped: true });
+      }
+      // The user chose this, so a connected bridge alerts at once (no grace).
+      // Edits, autoConnect off and shutdown go through removeManager alone: silent.
+      if (isReticulumManager(existingRtMgr)) {
+        await existingRtMgr.disconnect({ userInitiated: true });
       }
       await sourceManagerRegistry.removeManager(source.id);
       return res.json({ success: true });
@@ -2718,5 +2926,6 @@ router.use('/:id/nodes/:nodeNum/pki-exchange', pkiExchangeStateRoutes);
 // #5686: local map markers (planning notes; never transmitted).
 router.use('/:id/markers', mapMarkerRoutes);
 router.use('/:id/observer', observerRoutes);
+router.use('/:id/meshcore-broker', meshcoreBrokerRoutes);
 
 export default router;

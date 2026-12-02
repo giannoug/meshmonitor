@@ -571,7 +571,7 @@ const release = (version: string) => version.split('.').slice(0, 3).join('.');
 export function FirmwareCard({ base }: { base: string }) {
   const { t } = useTranslation();
   const config = useSharedDeviceConfig();
-  const { data } = useQuery(firmwareReleasesQuery(useCsrfFetch(), appBasename));
+  const { data } = useQuery(firmwareReleasesQuery(useCsrfFetch(), appBasename, useSource().sourceId));
   const installed = config && !config.state.loading ? release(config.state.localFirmwareVersion ?? '') : '';
   const latest = data?.releases?.[0]?.version;
   const newer = !!latest && !!installed && compareVersions(latest, installed) > 0;

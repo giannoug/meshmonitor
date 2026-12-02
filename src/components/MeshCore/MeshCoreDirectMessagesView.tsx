@@ -17,8 +17,9 @@ import { MeshCoreNodeNeighboursConfig } from './MeshCoreNodeNeighboursConfig';
 import { MeshCoreNodeTimeSyncConfig } from './MeshCoreNodeTimeSyncConfig';
 import TelemetryGraphs from '../TelemetryGraphs';
 import { useAuth } from '../../contexts/AuthContext';
+import { useContactTokenImport } from './hooks/useContactTokenImport';
 import { useSettings, useOptionalMuteSettings } from '../../contexts/SettingsContext';
-import { MuteMenu, MutedIndicator } from '../notifications/MuteMenu';
+import { MuteMenu, MutedIndicator, MutedName } from '../notifications/MuteMenu';
 import { MarkAllReadButton } from '../messages/MarkAllReadButton';
 import {
   markDmRead,
@@ -38,6 +39,8 @@ import { MESHCORE_MAX_MESSAGE_BYTES_DM } from '../../utils/meshcoreMessageLimits
 import { usePersistedListSort } from '../../hooks/usePersistedListSort';
 import { passesDmFilter } from '../../utils/dmListFilter';
 import { formatMessagePreview } from '../../utils/messagePreview';
+import { HiddenMessageText } from '../messages/HiddenMessageText';
+import { isPublicHiddenText } from '../../utils/publicInstanceMode';
 import type { DmFilter } from '../../types/ui';
 import { uniquePrefixMatch } from '../../utils/meshcoreKeyMatch';
 import { meshcoreReceiptTimeMs } from '../../utils/meshcoreMessageTime';
@@ -143,10 +146,15 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
   // MeshCore Telemetry dashboard (#3659).
   const { temperatureUnit, telemetryVisualizationHours, tapbackEmojis } = useSettings();
   const canSend = hasPermission('messages', 'write');
+  // Contact-share tokens (#6370): import from messages; share in the composer.
+  const contactTokenImport = useContactTokenImport(status, actions.importContactToken);
+  const contactShare = useMemo(() => ({ selfNode: status?.localNode ?? null }), [status?.localNode]);
+
   const canWriteNodes = hasPermission('nodes', 'write');
   const canTraceroute = hasPermission('traceroute', 'write');
   const canRemoteAdmin = hasPermission('remote_admin', 'write');
   const canWriteConfig = hasPermission('configuration', 'write');
+  const canEditBatteryChemistry = hasPermission('settings', 'write', { anySource: true });
   const [selected, setSelected] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const {
@@ -779,12 +787,14 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
                     {isFavorite && (
                       <span className="mc-dm-row-favorite" aria-label={t('meshcore.favorite.is_favorite', 'Favorite')} title={t('meshcore.favorite.is_favorite', 'Favorite')}><UiIcon name="favorite" size={15} /></span>
                     )}
-                    <span className="mc-node-row-display-name">{name}</span>
+                    <span className="mc-node-row-display-name"><MutedName muted={isMuted}>{name}</MutedName></span>
                     {isMuted && <MutedIndicator />}
                   </div>
                   <div className="mc-node-row-key">{key.substring(0, 20)}…</div>
                   <div className="last-message-preview">
-                    {previewText ?? (hasKnownMessage ? '' : t('messages.no_messages_preview'))}
+                    {isPublicHiddenText(previewText)
+                      ? <HiddenMessageText />
+                      : previewText ?? (hasKnownMessage ? '' : t('messages.no_messages_preview'))}
                   </div>
                   <div className="node-stats">
                     <NodeStatChips snr={c?.snr} hops={c?.pathLen} />
@@ -841,6 +851,8 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
                   </div>
                 )}
                 <MeshCoreMessageStream
+                  contactTokenImport={contactTokenImport}
+                  contactShare={contactShare}
                   messages={filtered}
                   reactionResolutions={reactionResolutions}
                   contacts={contacts}
@@ -871,7 +883,7 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
               <MeshCoreContactDetailPanel
                 contact={(() => {
                   const raw = contactsByKey.get(selected);
-                  return raw ? mergeNodeFields(raw, nodeFieldIndex, ['advertPosition', 'advertSignatureVerified', 'clockOffset']) : null;
+                  return raw ? mergeNodeFields(raw, nodeFieldIndex, ['batteryMv', 'advertPosition', 'advertSignatureVerified', 'clockOffset']) : null;
                 })()}
                 publicKey={selected}
                 // An ignored or blocked node is off the map (#5408).
@@ -883,6 +895,7 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
                 onResetPath={actions.resetContactPath}
                 onShareContact={actions.shareContact}
                 onSetOutPath={actions.setContactOutPath}
+                onSuggestPath={actions.suggestContactPath}
                 onTracePath={actions.traceContactPath}
                 onPingZeroHop={actions.pingContactZeroHop}
                 onDiscoverPath={actions.discoverContactPath}
@@ -922,6 +935,7 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
                 localNativeCli={localNativeCli}
                 onSetRemoteCli={actions.setContactRemoteCli}
                 canWriteConfig={canWriteConfig && connected}
+                canEditBatteryChemistry={canEditBatteryChemistry}
               />
               {onSetIgnoredNode && onRemoveIgnoredNode && isRealNodeKey(selected) && (
                 <MeshCoreIgnoreBlockControls
@@ -941,6 +955,7 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
                     baseUrl={baseUrl}
                     sourceId={sourceId}
                     publicKey={selected}
+                    nodeLabel={contactsByKey.get(selected)?.advName || contactsByKey.get(selected)?.name || undefined}
                     receiveOnly={receiveOnly}
                   />
                   <MeshCoreNodeNeighboursConfig
@@ -953,6 +968,7 @@ export const MeshCoreDirectMessagesView: React.FC<MeshCoreDirectMessagesViewProp
                     baseUrl={baseUrl}
                     sourceId={sourceId}
                     publicKey={selected}
+                    nodeLabel={contactsByKey.get(selected)?.advName || contactsByKey.get(selected)?.name || undefined}
                     receiveOnly={receiveOnly}
                   />
                   <TelemetryGraphs

@@ -546,6 +546,25 @@ describe('buildMeshCoreMessageContext (#3833)', () => {
     expect(ctx.fields.hopEmoji).toBe('2️⃣'); // #4340
   });
 
+  it('maps our OWN outgoing channel post as a channel message, not a DM (#6409)', () => {
+    // An outgoing row keeps our pubkey in fromPublicKey and the channel slot in toPublicKey.
+    const ctx = buildMeshCoreMessageContext(
+      mcMsg({ fromPublicKey: 'selfkey', toPublicKey: 'channel-2', fromName: 'MyNode', text: 'hi' }),
+      'default',
+      1,
+    );
+    expect(ctx.fields.channel).toBe(2);
+    expect(ctx.fields.isDM).toBe(false);
+    expect(ctx.fields.isBroadcast).toBe(true);
+    expect(ctx.subjectNodeKey).toBeNull();
+  });
+
+  it('a received DM stays a DM (toPublicKey is our real key, not a channel slot)', () => {
+    const ctx = buildMeshCoreMessageContext(mcMsg({ fromPublicKey: 'aabbcc', toPublicKey: 'selfkey' }), 'default', 1);
+    expect(ctx.fields.isDM).toBe(true);
+    expect(ctx.fields.channel).toBeUndefined();
+  });
+
   it('hopEmoji is undefined when msg.hopCount is absent (#4340)', () => {
     const ctx = buildMeshCoreMessageContext(mcMsg({ fromPublicKey: 'aabbcc' }), 'default', 1);
     expect(ctx.fields.hops).toBeUndefined();
@@ -718,6 +737,11 @@ describe('reticulumMessageMatchesFilter (#3960 Phase 2 WP3)', () => {
   it('an empty/absent params object matches everything', () => {
     expect(reticulumMessageMatchesFilter(retMsg())).toBe(true);
   });
+  it('senderKind (#6449): LXMF carries no automation flag, so every message counts as human', () => {
+    expect(reticulumMessageMatchesFilter(retMsg(), { senderKind: 'human' })).toBe(true);
+    expect(reticulumMessageMatchesFilter(retMsg(), { senderKind: 'any' })).toBe(true);
+    expect(reticulumMessageMatchesFilter(retMsg(), { senderKind: 'automation' })).toBe(false);
+  });
 });
 
 describe('describeReticulumFilterMiss (live-trace reasons)', () => {
@@ -745,6 +769,12 @@ describe('meshCoreMessageMatchesFilter (#3833)', () => {
   it('matches channel name case-insensitively against the resolved name', () => {
     expect(meshCoreMessageMatchesFilter(mcMsg({ fromPublicKey: 'channel-1' }), { channelName: 'gauntlet' }, 'Gauntlet')).toBe(true);
     expect(meshCoreMessageMatchesFilter(mcMsg({ fromPublicKey: 'channel-1' }), { channelName: 'gauntlet' }, 'Primary')).toBe(false);
+  });
+  it('matches our own outgoing channel post by its toPublicKey channel slot (#6409)', () => {
+    const own = mcMsg({ fromPublicKey: 'selfkey', toPublicKey: 'channel-2' });
+    expect(meshCoreMessageMatchesFilter(own, { channel: 2 })).toBe(true);
+    expect(meshCoreMessageMatchesFilter(own, { channel: 5 })).toBe(false);
+    expect(meshCoreMessageMatchesFilter(own, { channels: [{ name: 'Public' }] }, 'Public')).toBe(true);
   });
   it('Meshtastic-only params force a non-match (no pubkey↔nodeNum coercion)', () => {
     expect(meshCoreMessageMatchesFilter(mcMsg(), { from: 111 })).toBe(false);
@@ -839,5 +869,51 @@ describe('MeshCore reaction trigger fields (#5763)', () => {
   it('Meshtastic exposes isTapback', () => {
     expect(buildMessageContext(msg({ emoji: 1, replyId: 5 }), 'default', 1).fields.isTapback).toBe(true);
     expect(buildMessageContext(msg(), 'default', 1).fields.isTapback).toBe(false);
+  });
+});
+
+// #6449: trigger.message `senderKind` filter on the Meshtastic is_automation bit.
+describe('senderKind filter (#6449)', () => {
+  const bot = msg({ isAutomation: true });
+  const human = msg({ isAutomation: false });
+  const unknown = msg();
+
+  it("absent or unknown param means 'any': existing rules are unchanged", () => {
+    for (const m of [bot, human, unknown]) {
+      expect(messageMatchesFilter(m, {})).toBe(true);
+      expect(messageMatchesFilter(m, { senderKind: 'bogus' })).toBe(true);
+      expect(messageMatchesFilter(m, { senderKind: 'any' })).toBe(true);
+    }
+  });
+
+  it("'human' drops flagged messages and keeps unflagged / unknown ones", () => {
+    expect(messageMatchesFilter(bot, { senderKind: 'human' })).toBe(false);
+    expect(messageMatchesFilter(human, { senderKind: 'human' })).toBe(true);
+    expect(messageMatchesFilter(unknown, { senderKind: 'human' })).toBe(true);
+  });
+
+  it("'automation' keeps only flagged messages", () => {
+    expect(messageMatchesFilter(bot, { senderKind: 'automation' })).toBe(true);
+    expect(messageMatchesFilter(human, { senderKind: 'automation' })).toBe(false);
+    expect(messageMatchesFilter(unknown, { senderKind: 'automation' })).toBe(false);
+  });
+
+  it('explains the miss in the live trace', () => {
+    expect(describeMessageFilterMiss(bot, { senderKind: 'human' })).toMatch(/automation/);
+    expect(describeMessageFilterMiss(human, { senderKind: 'automation' })).toMatch(/not flagged/);
+  });
+
+  it("MeshCore and Reticulum messages have no flag: 'human' passes, 'automation' never matches", () => {
+    expect(meshCoreMessageMatchesFilter(mcMsg(), { senderKind: 'human' })).toBe(true);
+    expect(meshCoreMessageMatchesFilter(mcMsg(), { senderKind: 'automation' })).toBe(false);
+    expect(describeMeshCoreFilterMiss(mcMsg(), { senderKind: 'automation' })).toMatch(/not flagged/);
+    expect(reticulumMessageMatchesFilter(retMsg(), { senderKind: 'human' })).toBe(true);
+    expect(reticulumMessageMatchesFilter(retMsg(), { senderKind: 'automation' })).toBe(false);
+    expect(describeReticulumFilterMiss(retMsg(), { senderKind: 'automation' })).toMatch(/not flagged/);
+  });
+
+  it('exposes trigger.isAutomation as a boolean', () => {
+    expect(buildMessageContext(bot, 's', 0).fields.isAutomation).toBe(true);
+    expect(buildMessageContext(unknown, 's', 0).fields.isAutomation).toBe(false);
   });
 });

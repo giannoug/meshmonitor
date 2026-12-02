@@ -14,6 +14,7 @@ import type { TimeFormat, DateFormat } from '../../contexts/SettingsContext';
 import type { MeshProtocol } from '../../utils/meshProtocol';
 import type { MentionRenderOptions } from '../../utils/linkRenderer';
 import { renderMessageWithLinks } from '../../utils/linkRenderer';
+import { isImageMessageText, previewMessageText } from '../../utils/imageMessage';
 import { formatMessageTime, formatRelativeTime } from '../../utils/datetime';
 import HopCountDisplay from '../HopCountDisplay';
 import LinkPreview from '../LinkPreview';
@@ -24,6 +25,7 @@ import { UiIcon } from '../icons';
 import UnreadDivider from './UnreadDivider';
 import protocolStripe from './ProtocolStripe.module.css';
 import { isOwnMessage, messageRowPropsEqual } from './messageRowSupport';
+import { PortNum } from '../../server/constants/meshtastic.js';
 
 /** Node-name lookups. A new object only when some node's name changes. */
 export interface MessageRowNames {
@@ -107,7 +109,7 @@ function DmMessageRowImpl({
     </div>
   );
 
-  if (msg.portnum === 70) {
+  if (msg.portnum === PortNum.TRACEROUTE_APP) {
     return (
       <>
         {separator}
@@ -129,6 +131,7 @@ function DmMessageRowImpl({
                 viaMqtt={msg.viaMqtt}
                 viaStoreForward={msg.viaStoreForward}
                 xeddsaSigned={msg.xeddsaSigned}
+                isAutomation={msg.isAutomation}
                 onClick={() => actions.relayClick(msg)}
               />
             </span>
@@ -169,7 +172,7 @@ function DmMessageRowImpl({
                 {repliedMessage ? (
                   <>
                     <div className="reply-from">{names.short(repliedMessage.from)}</div>
-                    <div className="reply-text">{repliedMessage.text || t('messages.empty_message')}</div>
+                    <div className="reply-text">{previewMessageText(repliedMessage.text, t('messages.image_message', 'Image')) || t('messages.empty_message')}</div>
                   </>
                 ) : (
                   <div className="reply-text" style={{ fontStyle: 'italic', opacity: 0.6 }}>
@@ -210,7 +213,7 @@ function DmMessageRowImpl({
               >
                 <UiIcon name="reaction" size={15} />
               </button>
-              {canTranslate && msg.text && (
+              {canTranslate && msg.text && !isImageMessageText(msg.text) && (
                 <button
                   className="translate-button"
                   onClick={() => actions.translate(msg.id, msg.text)}
@@ -254,6 +257,7 @@ function DmMessageRowImpl({
                     viaMqtt={msg.viaMqtt}
                     viaStoreForward={msg.viaStoreForward}
                     xeddsaSigned={msg.xeddsaSigned}
+                    isAutomation={msg.isAutomation}
                     onClick={() => actions.relayClick(msg)}
                   />
                 </span>

@@ -51,24 +51,13 @@ import {
   decodeObserverStatusMessage,
   observerKeyFromTopic,
   type IngestedObserverPacket,
+  type IngestedObserverStatus,
 } from './services/meshcoreMqttIngestPacket.js';
 import meshcorePacketLogService from './services/meshcorePacketLogService.js';
-import { MC_TELEMETRY_PREFIX, nodeNumFromPubkey } from './services/meshcoreTelemetryPoller.js';
+import { nodeNumFromPubkey } from './services/meshcoreTelemetryPoller.js';
+import { OBSERVER_KEY_RE } from './services/meshcoreMqttBrokerConfig.js';
+import { statusToTelemetryRows } from './services/meshcoreRemoteTelemetryScheduler.js';
 import databaseService from '../services/database.js';
-import { isReactionText, mc1ChannelBody } from '../utils/meshcoreReactions.js';
-import {
-  meshcoreWireSecond,
-  meshcoreWireChannelText,
-  mc1HashForChannelWire,
-} from '../utils/meshcoreReactionTarget.js';
-import {
-  isReactionsInboundEnabled,
-  resolveInboundReaction,
-  notePendingReaction,
-  resolvePendingReactionsFor,
-  emitReactionResolutions,
-  type MeshCoreReactionFields,
-} from './services/meshcoreReactionIngest.js';
 import { decodeMeshCorePacket } from '../utils/meshcorePacketDecode.js';
 import type { MeshCoreNode, MeshCoreMessage } from './meshcoreManager.js';
 import {
@@ -77,13 +66,11 @@ import {
   decryptGroupTextFrame,
   frameChannelMessageId,
   ingestAdvertFrame,
-  keyedFilingFor,
-  noteVirtualChannelDecrypt,
-  type ChannelKeyCandidate,
+  verifyAdvertSignature,
+  type IngestedAdvert,
 } from './services/meshcoreFrameIngest.js';
-import { dataEventEmitter } from './services/dataEventEmitter.js';
 import { meshcoreMessageFilter } from './services/meshcoreMessageFilter.js';
-import { meshCorePacketHashOrUndefined } from './services/meshcoreObserverPacket.js';
+import { storeDecryptedChannelText } from './services/meshcoreChannelTextStore.js';
 import { MESHCORE_PAYLOAD_ADVERT } from '../utils/coverage.js';
 import {
   maybeRecordMeshCoreCoverageReception,
@@ -92,6 +79,10 @@ import {
 import { maybeRecordMeshCoreLink } from './services/crossSourceLinkRecorder.js';
 import { buildMeshCoreFlight, emitPacketFlight } from './services/packetFlights.js';
 import { isCoverageMqttEnabled } from './services/coverageMqttSettings.js';
+import { NewNodeAlertTracker } from './services/newNodeAlertTracker.js';
+import { maybeAlertGatedMeshCoreNewNode } from './services/meshcoreNewNodeAlert.js';
+import { MqttClockAgreement } from './services/meshcoreMqttClockSamples.js';
+import { detectClockOffset, isClockSampleThrottled } from './services/meshcoreDeviceHealth.js';
 import { logger } from '../utils/logger.js';
 
 /** Persisted `sources.config` shape for a `meshcore_mqtt` source. */
@@ -115,6 +106,12 @@ export interface MeshCoreMqttSourceConfig {
   rejectUnauthorized?: boolean;
   /** When false the source is enabled but must be connected manually. */
   autoConnect?: boolean;
+  /**
+   * The observer that is the user's own node (#6532), as a 64-hex public key.
+   * Display only: it marks that node as "my node" on the dashboard map and the
+   * source page. `getLocalNode()` stays null, so nothing treats it as a radio.
+   */
+  localObserverKey?: string;
 }
 
 /**
@@ -205,9 +202,13 @@ export { advertLastHeardMs, pskToHex };
 
 export class MeshCoreMqttManager extends EventEmitter implements ISourceManager {
   readonly sourceId: string;
-  readonly sourceType = 'meshcore_mqtt' as const;
+  /**
+   * Widened so the embedded broker source (#6197), which reuses this ingest
+   * pipeline as a subclass, can carry its own discriminant.
+   */
+  readonly sourceType: 'meshcore_mqtt' | 'meshcore_mqtt_broker' = 'meshcore_mqtt';
 
-  private readonly sourceName: string;
+  protected readonly sourceName: string;
   private readonly config: MeshCoreMqttSourceConfig;
   private client: MqttBrokerClient | null = null;
   /** Debounced broker-link alerts (#6307). Disposed silently on stop / auth stop. */
@@ -225,7 +226,7 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
    */
   private authStopped = false;
 
-  private readonly stats: MeshCoreMqttIngestStats = {
+  protected readonly stats: MeshCoreMqttIngestStats = {
     received: 0,
     accepted: 0,
     rejected: 0,
@@ -244,6 +245,10 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
    * count stops rising rather than growing the set without bound.
    */
   private readonly seenObservers = new Set<string>();
+  /** Dedup + in-flight claim for gated new-node alerts (#6341 P2). Dedup only; `inserted` is DB-derived. */
+  private readonly newNodeAlerts = new NewNodeAlertTracker();
+  /** #6341 P5: two-observer clock agreement buffer (per manager, so per source). */
+  private readonly clockAgreement = new MqttClockAgreement();
   private static readonly MAX_TRACKED_OBSERVERS = 1_000;
   /**
    * Latest `/status` snapshot per observer, capped at
@@ -255,7 +260,7 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
    */
   private readonly seenObserverStatus = new Map<string, ObserverStatusSnapshot>();
   /**
-   * Floor on the gap between two stored noise-floor samples for one observer.
+   * Floor on the gap between two stored status samples for one observer.
    *
    * Observers heartbeat every `STATUS_REFRESH_MS` (5 minutes), so this never
    * drops a genuine reading. It exists for the RETAINED-message path: the
@@ -264,7 +269,7 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
    * reconnect. This codebase has already shipped one self-sustaining MQTT
    * reconnect storm, so that is a real shape, not a hypothetical.
    */
-  private static readonly MIN_NOISE_SAMPLE_MS = 60_000;
+  private static readonly MIN_STATUS_SAMPLE_MS = 60_000;
 
   constructor(sourceId: string, sourceName: string, config: MeshCoreMqttSourceConfig) {
     super();
@@ -281,7 +286,7 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
     // Ignore / Block lists (#5408) are classified synchronously on ingest.
     await meshcoreMessageFilter.loadSource(this.sourceId);
     try {
-      await this.openBroker();
+      await this.openTransport();
     } catch (err) {
       // Roll back so a later start() can retry. Leaving `started` true after a
       // failed connect would strand the source: never connected, and never
@@ -295,7 +300,7 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
   }
 
   /** Open and subscribe. Separated so start() can roll back cleanly on failure. */
-  private async openBroker(): Promise<void> {
+  protected async openTransport(): Promise<void> {
 
     const packetsTopic = observerPacketsSubscription(this.config.region);
     const statusTopic = observerStatusSubscription(this.config.region);
@@ -414,7 +419,7 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
    * observer's identity must all be dropped without disturbing the stream. A
    * single bad message on a busy region feed can never throw.
    */
-  private handleMessage(topic: string, payload: Buffer): void {
+  protected handleMessage(topic: string, payload: Buffer): void {
     // Status heartbeats ride the same region prefix as packets but are a
     // different shape. Split on the topic suffix BEFORE any parsing or
     // counting: the packet counters must not drift by one per observer per
@@ -448,6 +453,21 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
         return;
       }
 
+      this.ingestDecodedPacket(decoded);
+    } catch (err) {
+      this.stats.rejected++;
+      logger.debug(`[MeshCoreMqtt:${this.sourceId}] failed to handle message:`, err);
+    }
+  }
+
+  /**
+   * Store and fan out one packet that already passed validation (decode and
+   * topic/body key cross-check). Counts it as accepted. Shared with the
+   * embedded broker source (#6197), which validates on its own so it can
+   * report a reason per connection.
+   */
+  protected ingestDecodedPacket(decoded: IngestedObserverPacket): void {
+    try {
       this.stats.accepted++;
       this.stats.lastPacketAt = Date.now();
       if (
@@ -579,9 +599,50 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
         // #5909: record signature validity for cross-source hop resolution.
         verifySignature: 'toggle',
       });
-      if (ingested) this.stats.advertsIngested++;
+      if (ingested) {
+        this.stats.advertsIngested++;
+        // #6341 P2: gated new-node alert; never throws, no automation event.
+        await maybeAlertGatedMeshCoreNewNode(this.newNodeAlerts, this.sourceId, ingested);
+        await this.sampleClock(decoded, ingested);
+      }
     } catch (err) {
       logger.debug(`[MeshCoreMqtt:${this.sourceId}] failed to ingest advert:`, err);
+    }
+  }
+
+  /**
+   * #6341 P5: feed the two-observer clock buffer; store one sample once two
+   * observers agree and the signature verified (at most one verify per advert).
+   * Never throws.
+   */
+  private async sampleClock(decoded: IngestedObserverPacket, ingested: IngestedAdvert): Promise<void> {
+    const key = ingested.advert?.publicKey;
+    try {
+      if (!key) return;
+      const envelopeMs = decoded.timestamp ? Date.parse(decoded.timestamp) : NaN;
+      const nowMs = Date.now();
+      if (isClockSampleThrottled(this.sourceId, key, nowMs)) return;
+      const senderSec = ingested.advert.timestamp;
+      const step = this.clockAgreement.observe({
+        publicKey: key, senderSec, originId: decoded.originId, envelopeMs, nowMs,
+      });
+      if (step !== 'verify') return;
+      let ok = false;
+      try {
+        ok = ingested.signatureVerified
+          || (!ingested.signatureChecked && await verifyAdvertSignature(ingested.advert));
+      } catch (err) {
+        logger.warn(`[MeshCoreMqtt:${this.sourceId}] clock sample: advert signature check failed:`, err);
+        ok = false;
+      }
+      const sample = this.clockAgreement.markVerified(key, senderSec, ok);
+      if (!sample) return;
+      await detectClockOffset(
+        databaseService.telemetry, sample.publicKey, sample.offsetSec, 'advert',
+        sample.senderSec, this.sourceId, sample.receivedAtMs,
+      );
+    } catch (err) {
+      logger.debug(`[MeshCoreMqtt:${this.sourceId}] clock sample failed:`, err);
     }
   }
 
@@ -649,143 +710,31 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
       const group = packet?.payload?.groupText;
       if (!group) return;
 
-      const plain = await this.decryptGroupText(group);
+      const plain = await decryptGroupTextFrame(group);
       if (!plain) return;
 
-      // Sender's own timestamp, not ingest time — every observer's copy of one
-      // message must agree, and a delayed relay must not re-date it (the same
-      // rule Phase 3 applies to lastHeard).
-      // The row's timestamp falls back to ingest time when the sender has no
-      // clock, but the ID deliberately keeps the raw 0.
-      //
-      // Those diverge on purpose. Every observer of one transmission must
-      // derive the SAME id, and ingest time differs per observer — so the id
-      // can only use what is on the wire. The cost is a real limitation worth
-      // stating: for a CLOCK-LESS sender, two separate transmissions of
-      // identical text on one channel are indistinguishable, and the second
-      // collapses into the first.
-      //
-      // That is inherent, not a gap to close. MeshCore encrypts
-      // `timestamp | flags | text` with AES-ECB, so with a zero timestamp both
-      // transmissions are byte-identical on the wire; nothing separates them
-      // except reception time, and using that would break the multi-observer
-      // collapse this id exists for.
-      const timestampMs = plain.timestampSec > 0 ? plain.timestampSec * 1000 : Date.now();
-      const id = channelMessageId(this.sourceId, group.channelHash, plain.timestampSec, plain.text);
-
-      // Wire second for MC1 reaction hashing (#5759). Stored raw, even when
-      // the sender's clock is implausible.
-      const sec = meshcoreWireSecond(plain.timestampSec);
-
-      const row: MeshCoreMessage & { createdAt: number } = {
-          id,
-          // 'channel-N' is how this table encodes channel membership; the
-          // channel queries match on it. An empty value here would fall through
-          // channelWhereClause(0)'s legacy "null recipient, non-channel sender"
-          // branch and file EVERY ingested message under channel 0, whichever
-          // channel it actually came from.
-          fromPublicKey: `channel-${plain.channelIdx}`,
-          // undefined, not null: the DB column is nullable but the event's
-          // MeshCoreMessage type is `fromName?: string`, and one object has to
-          // satisfy both — it is inserted and emitted unchanged.
-          fromName: plain.senderName ?? undefined,
-          text: plain.text,
-          timestamp: timestampMs,
-          messageType: 'channel',
-          snr: decoded.event.snr ?? undefined,
-          rssi: decoded.event.rssi ?? undefined,
-          createdAt: Date.now(),
-          ...(sec !== null ? { senderTimestamp: sec } : {}),
-          // Provenance of the decrypting key (#6308). Every row is key-gated,
-          // whether a device slot or a virtual channel opened it.
-          keyFingerprint: plain.keyFingerprint,
-          keySourceId: plain.keySourceId,
-          keyChannelIdx: plain.keyChannelIdx,
-      };
-
-      // Ignore / Block (#5408): block drops the message before it is stored;
-      // ignore stores it and flags the event so automations skip it.
-      const verdict = meshcoreMessageFilter.classify(this.sourceId, {
-        fromPublicKey: null,
-        fromName: plain.senderName,
-        text: plain.text,
-        kind: 'channel',
-      }, { countHit: false });
-      // Many observers relay one frame, so count a hit once per message id,
-      // not once per copy.
-      if (verdict.action === 'block') {
-        if (this.rememberBlockedId(id)) meshcoreMessageFilter.countHit(this.sourceId, verdict);
-        return;
-      }
-
-      // Reactions (#5759): an MQTT source has no node of its own, so no self
-      // name or key. The id above stays derived from the raw text.
-      let fields: Required<MeshCoreReactionFields> | null = null;
-      const parseBody = plain.senderName ? plain.text : mc1ChannelBody(plain.text);
-      if (isReactionText(parseBody) && (await isReactionsInboundEnabled(this.sourceId))) {
-        const res = await resolveInboundReaction({
-          sourceId: this.sourceId,
-          scope: 'channel',
-          channelIdx: plain.channelIdx,
-          body: parseBody,
-          reactorName: plain.senderName,
-          reactorKey: null,
-          selfName: null,
-          selfKey: null,
-          now: Date.now(),
-        });
-        if (res.kind === 'duplicate') return;
-        if (res.kind === 'reaction') fields = res.fields;
-      }
-      if (fields) {
-        Object.assign(row, fields);
-        row.text = fields.reactionEmoji ?? row.text;
-      }
-      // mc1Hash is internal: it goes to the DB row only, never the emitted event.
-      const mc1Hash = fields
-        ? null
-        : mc1HashForChannelWire(meshcoreWireChannelText(plain.senderName, plain.text), sec);
-
-      const inserted = await databaseService.meshcore.insertMessage({ ...row, mc1Hash }, this.sourceId);
-      if (!inserted) return; // A different observer's copy already landed.
-      if (fields) {
-        if (!fields.reactionTargetId) {
-          notePendingReaction(this.sourceId, {
-            id,
-            reactionFormat: fields.reactionFormat ?? '',
-            reactionTargetHash: fields.reactionTargetHash ?? '',
-          });
-        }
-      } else {
-        emitReactionResolutions(
-          this.sourceId,
-          await resolvePendingReactionsFor(
-            this.sourceId,
-            {
-              id,
-              fromPublicKey: row.fromPublicKey,
-              fromName: row.fromName ?? null,
-              text: row.text,
-              timestamp: row.timestamp,
-              senderTimestamp: sec,
-              mc1Hash,
-              messageType: 'channel',
-            },
-            { selfName: null, selfKey: null },
-          ),
-        );
-      }
-      meshcoreMessageFilter.countHit(this.sourceId, verdict);
-      this.stats.channelMessages++;
-      noteVirtualChannelDecrypt(plain.key);
-      // The packet hash (#5357) rides the event only: added AFTER the insert so
-      // the DB row keeps its shape (meshcore_messages has no hash column). The
-      // raw frame came straight off the wire, so the hash is exact.
-      const packetHash = meshCorePacketHashOrUndefined(decoded.event.raw_hex);
-      dataEventEmitter.emitMeshCoreMessage(
-        verdict.action === 'ignore' ? { ...row, packetHash, filtered: 'ignore' as const } : { ...row, packetHash },
-        this.sourceId,
-      );
+      // The id uses the sender's own wire timestamp (raw 0 for a clock-less
+      // sender), never ingest time, so every observer's copy of one message
+      // derives the SAME id. Inherent limit: for a CLOCK-LESS sender, two
+      // transmissions of identical text on one channel are byte-identical on
+      // the wire and collapse into one row.
+      // `insertMessage` returns whether it wrote; the store emits only then.
+      await storeDecryptedChannelText(plain, {
+        sourceId: this.sourceId,
+        rawHex: decoded.event.raw_hex,
+        buildId: () => channelMessageId(this.sourceId, group.channelHash, plain.timestampSec, plain.text),
+        snr: decoded.event.snr,
+        rssi: decoded.event.rssi,
+        // An MQTT source has no node of its own.
+        self: null,
+        // Many observers relay one frame: count a hit once per message id.
+        onBlocked: (id, verdict) => {
+          if (this.rememberBlockedId(id)) meshcoreMessageFilter.countHit(this.sourceId, verdict);
+        },
+        onStored: () => {
+          this.stats.channelMessages++;
+        },
+      });
     } catch (err) {
       logger.debug(`[MeshCoreMqtt:${this.sourceId}] failed to ingest channel message:`, err);
     }
@@ -803,40 +752,6 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
       if (oldest !== undefined) this.recentBlockedIds.delete(oldest);
     }
     return true;
-  }
-
-  /**
-   * Try every known channel key whose hash matches the frame's.
-   *
-   * Returns null when we hold no matching key — the overwhelmingly common case
-   * on a region feed, where most traffic belongs to channels we are not in.
-   * That is not an error and must not be logged per packet.
-   */
-  private async decryptGroupText(
-    group: { channelHash: string; cipherMacHex: string; ciphertextHex: string },
-  ): Promise<{
-    text: string;
-    senderName: string | null;
-    timestampSec: number;
-    channelIdx: number;
-    /** Gates reads: every MQTT channel row is key-gated (#6308). */
-    keyFingerprint: string;
-    keySourceId: string | null;
-    keyChannelIdx: number | null;
-    key: ChannelKeyCandidate;
-  } | null> {
-    const res = await decryptGroupTextFrame(group);
-    if (!res) return null;
-    // One filing rule for every key (#6308): the secret-derived index plus the
-    // key's provenance, so reads gate on the key and slot N of two sources never
-    // merges into one un-gated channel.
-    return {
-      text: res.text,
-      senderName: res.senderName,
-      timestampSec: res.timestampSec,
-      key: res.key,
-      ...keyedFilingFor(res.key),
-    };
   }
 
   /**
@@ -864,14 +779,27 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
    * would make an observer with a dead radio look mesh-alive.
    */
   private async handleStatus(payload: Buffer): Promise<void> {
+    let status: IngestedObserverStatus | null;
     try {
-      const status = decodeObserverStatusMessage(JSON.parse(payload.toString('utf8')));
-      if (!status) return;
+      status = decodeObserverStatusMessage(JSON.parse(payload.toString('utf8')));
+    } catch (err) {
+      logger.debug(`[MeshCoreMqtt:${this.sourceId}] failed to parse status:`, err);
+      return;
+    }
+    if (!status) return;
+    await this.ingestDecodedStatus(status);
+  }
 
+  /**
+   * Record one decoded `/status` heartbeat. Shared with the embedded broker
+   * source (#6197), which decodes and cross-checks the topic key itself.
+   */
+  protected async ingestDecodedStatus(status: IngestedObserverStatus): Promise<void> {
+    try {
       this.stats.statusMessages++;
 
       // Read the prior snapshot BEFORE the delete/set below overwrites it. Its
-      // `at` is what the noise-floor throttle measures against; once the new
+      // `at` is what the status-telemetry throttle measures against; once the new
       // snapshot is stored the gap always reads as zero.
       const previous = this.seenObserverStatus.get(status.originId);
       const now = Date.now();
@@ -926,57 +854,49 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
 
       // Node row first, telemetry second: the sample is only reachable in the
       // UI through its node.
-      await this.recordNoiseFloor(status.originId, status.noiseFloor, previous, now);
+      await this.recordStatusTelemetry(status, previous, now);
     } catch (err) {
       logger.debug(`[MeshCoreMqtt:${this.sourceId}] failed to handle status:`, err);
     }
   }
 
   /**
-   * Store one observer's noise floor as a telemetry sample.
+   * Store one observer's battery, uptime and noise floor as telemetry samples
+   * (#6531; noise floor since the #5040 follow-up).
    *
-   * Written as `mc_status_noise_floor` — the SAME series the remote-telemetry
-   * scheduler writes for device-backed MeshCore sources, so an ingest observer
-   * and a device-backed one land on one graph with one label and one unit.
-   *
-   * The unit is `dB`, matching that scheduler's `STATUS_FIELD_MAP`. Ambient RF
-   * noise is really dBm, and the Meshtastic-side `noiseFloor` key does say
-   * dBm — but splitting one series across two units to fix a label would be a
-   * worse bug than the label. Left as-is deliberately.
+   * Built by `statusToTelemetryRows` — the SAME mapping the remote-telemetry
+   * scheduler uses for device-backed MeshCore sources — so an ingest observer
+   * and a device-backed repeater land on one graph with one label and one
+   * unit: `mc_status_battery_volts` (mV / 1000, which is what Solar Monitoring
+   * reads), `mc_status_uptime_secs`, and `mc_status_noise_floor` in `dB`
+   * (really dBm, but splitting one series across two units would be worse).
    *
    * A failure here is logged and swallowed: a lost telemetry sample must never
    * cost us the packet ingest that shares this connection.
    */
-  private async recordNoiseFloor(
-    originId: string,
-    noiseFloor: number | undefined,
+  private async recordStatusTelemetry(
+    status: IngestedObserverStatus,
     previous: ObserverStatusSnapshot | undefined,
     now: number,
   ): Promise<void> {
-    if (noiseFloor === undefined || !Number.isFinite(noiseFloor)) return;
-    if (previous && now - previous.at < MeshCoreMqttManager.MIN_NOISE_SAMPLE_MS) return;
+    if (previous && now - previous.at < MeshCoreMqttManager.MIN_STATUS_SAMPLE_MS) return;
+
+    // MeshCore has no Meshtastic nodeNum; synthesised from the pubkey exactly
+    // as every other MeshCore telemetry writer does, so the same observer gets
+    // the same number on every path.
+    const rows = statusToTelemetryRows(
+      { batteryMv: status.batteryMv, uptimeSecs: status.uptimeSecs, noiseFloor: status.noiseFloor },
+      status.originId,
+      nodeNumFromPubkey(status.originId),
+      now,
+    );
+    if (rows.length === 0) return;
 
     try {
-      await databaseService.telemetry.insertTelemetryBatch(
-        [
-          {
-            nodeId: originId,
-            // MeshCore has no Meshtastic nodeNum; synthesised from the pubkey
-            // exactly as every other MeshCore telemetry writer does, so the
-            // same observer gets the same number on every path.
-            nodeNum: nodeNumFromPubkey(originId),
-            telemetryType: `${MC_TELEMETRY_PREFIX}status_noise_floor`,
-            value: noiseFloor,
-            unit: 'dB',
-            timestamp: now,
-            createdAt: now,
-          },
-        ],
-        this.sourceId,
-      );
+      await databaseService.telemetry.insertTelemetryBatch(rows, this.sourceId);
     } catch (err) {
       logger.debug(
-        `[MeshCoreMqtt:${this.sourceId}] failed to store noise floor for ${originId}:`,
+        `[MeshCoreMqtt:${this.sourceId}] failed to store status telemetry for ${status.originId}:`,
         err,
       );
     }
@@ -1086,6 +1006,16 @@ export class MeshCoreMqttManager extends EventEmitter implements ISourceManager 
   /** Always null, for the same reason as {@link getLocalNodeInfo}. */
   getLocalNode(): null {
     return null;
+  }
+
+  /**
+   * Upper-case public key of the observer the user marked as their own node
+   * (#6532), or null. Display only — use `meshCoreDisplayLocalKey()` rather
+   * than calling this directly, so device and ingest sources share one rule.
+   */
+  getLocalObserverKey(): string | null {
+    const key = typeof this.config.localObserverKey === 'string' ? this.config.localObserverKey.trim() : '';
+    return OBSERVER_KEY_RE.test(key) ? key.toUpperCase() : null;
   }
 
   /**

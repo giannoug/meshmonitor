@@ -10,6 +10,7 @@ import {
   getNodeTypeCategory,
   categoryGlyphFamily,
   nodePassesTypeFilter,
+  isRepeaterClassNode,
   type NodeTypeCategory,
 } from '../../utils/nodeTypeCategory';
 import { createNodeIcon } from '../map/markerIcons';
@@ -57,9 +58,13 @@ import {
 import MeasureDistanceController from '../MeasureDistanceController';
 import type { MeasurePoint } from '../../utils/measureDistance';
 import { NodeCard } from '../map/popups/NodeCard';
+import { usePublicInstanceView } from '../../hooks/usePublicInstanceView';
+import { viewerPrecisionBits } from '../../utils/publicInstanceMode';
+import { applyPrecisionCellOffsets } from '../../utils/precisionOffset';
 import { toNodeCardModel } from '../map/popups/nodeCardModel';
 import { MeshCoreDetails, LastHeardFooter, NodeActions, type NodeActionSpec } from '../map/popups/sections';
 import { hopCountLabel } from '../../utils/hopLabel';
+import { pairNeighborRecords, neighborHeardAtMs, formatNeighborAge } from '../../utils/neighborLinks';
 
 const MESHCORE_COLOR = '#cba6f7';
 const NEIGHBOR_COLOR = '#06b6d4';
@@ -100,6 +105,8 @@ interface NeighborEdge {
   nodeName: string | null;
   neighborName: string | null;
   snr: number | null;
+  lastHeardSecs?: number | null;
+  timestamp?: number | null;
 }
 
 interface MeshCoreMapProps {
@@ -293,6 +300,10 @@ export const MeshCoreMap: React.FC<MeshCoreMapProps> = ({
   const [localShowCrossSourceLinks, setLocalShowCrossSourceLinks] = useState(false);
   const showLocalMarkers = mapContext?.showLocalMarkers ?? localShowLocalMarkers;
   const setShowLocalMarkers = mapContext?.setShowLocalMarkers ?? setLocalShowLocalMarkers;
+  // Repeaters only (#5891): shared MapContext flag, local fallback without a provider.
+  const [localShowRepeatersOnly, setLocalShowRepeatersOnly] = useState(false);
+  const showRepeatersOnly = mapContext?.showRepeatersOnly ?? localShowRepeatersOnly;
+  const setShowRepeatersOnly = mapContext?.setShowRepeatersOnly ?? setLocalShowRepeatersOnly;
   const showCrossSourceLinks = mapContext?.showCrossSourceLinks ?? localShowCrossSourceLinks;
   const setShowCrossSourceLinks = mapContext?.setShowCrossSourceLinks ?? setLocalShowCrossSourceLinks;
 
@@ -433,8 +444,9 @@ export const MeshCoreMap: React.FC<MeshCoreMapProps> = ({
   const visibleContacts = useMemo(
     () => positioned.filter(c =>
       nodePassesTypeFilter({ advType: c.advType }, nodeTypeFilter)
-      && (c.isLocal === true || !isHiddenByPositionlessAdvert(c, hidePositionlessAdverts))),
-    [positioned, nodeTypeFilter, hidePositionlessAdverts],
+      && (c.isLocal === true || !isHiddenByPositionlessAdvert(c, hidePositionlessAdverts))
+      && (c.isLocal === true || !showRepeatersOnly || isRepeaterClassNode({ advType: c.advType, isMeshCore: true }))),
+    [positioned, nodeTypeFilter, hidePositionlessAdverts, showRepeatersOnly],
   );
 
   // Uncertainty circles for the estimated contacts this map draws, behind
@@ -549,13 +561,32 @@ export const MeshCoreMap: React.FC<MeshCoreMapProps> = ({
     );
   }, [onNavigateToDm, timeFormat, dateFormat, t]);
 
+  // Public instance (#5156): positions are already snapped to a ~1.4 km cell,
+  // so spread markers that share a cell, as the Meshtastic maps do.
+  const publicView = usePublicInstanceView();
+  const markerLatLng = useMemo(() => {
+    const out = new Map<string, [number, number]>();
+    const bits = viewerPrecisionBits(null, publicView.active);
+    for (const { item, latLng } of applyPrecisionCellOffsets(
+      visibleContacts.map(c => ({
+        item: c,
+        id: c.publicKey,
+        latLng: [c.latitude!, c.longitude!] as [number, number],
+        bits,
+        isOverride: false,
+      })),
+      { enabled: publicView.active },
+    )) out.set(item.publicKey, latLng);
+    return out;
+  }, [visibleContacts, publicView.active]);
+
   const markers: NodeMarkerDescriptor[] = useMemo(
     () => visibleContacts.map(c => {
       const name = c.advName || c.name || 'MeshCore';
       const category = getNodeTypeCategory({ advType: c.advType });
       return {
         key: c.publicKey,
-        position: [c.latitude!, c.longitude!] as [number, number],
+        position: markerLatLng.get(c.publicKey) ?? ([c.latitude!, c.longitude!] as [number, number]),
         iconSig: `${name}|${category}`,
         opacity: markerOpacityByKey?.get(c.publicKey) ?? 1,
         buildIcon: () =>
@@ -579,7 +610,7 @@ export const MeshCoreMap: React.FC<MeshCoreMapProps> = ({
         ),
       };
     }),
-    [visibleContacts, renderContactPopup, openPendingPopup, markerOpacityByKey],
+    [visibleContacts, markerLatLng, renderContactPopup, openPendingPopup, markerOpacityByKey],
   );
 
   const localPos = useMemo((): [number, number] | null => {
@@ -722,13 +753,25 @@ export const MeshCoreMap: React.FC<MeshCoreMapProps> = ({
     for (const c of positioned) {
       posByKey.set(c.publicKey, [c.latitude!, c.longitude!]);
     }
-    return neighborEdges
-      .map((e) => {
-        const a = posByKey.get(e.publicKey);
-        const b = posByKey.get(e.neighborPublicKey);
+    // #6403: both repeaters of a pair usually report each other. Group the two
+    // directions (freshest first, independent of row order) and show both in
+    // one tooltip, so a stale entry can no longer hide the current one.
+    const now = Date.now();
+    const describe = (e: NeighborEdge): string => {
+      const reporter = e.nodeName || e.publicKey.substring(0, 8);
+      const heard = e.neighborName || e.neighborPublicKey.substring(0, 8);
+      const snr = e.snr != null ? `${e.snr.toFixed(1)} dB` : '? dB';
+      const heardAt = neighborHeardAtMs(e);
+      const age = formatNeighborAge(heardAt !== null ? (now - heardAt) / 1000 : e.lastHeardSecs);
+      return `${reporter} hears ${heard}: ${snr}${age ? ` (${age} ago)` : ''}`;
+    };
+    return pairNeighborRecords(neighborEdges)
+      .map(({ pairKey, primary, reverse }) => {
+        const a = posByKey.get(primary.publicKey);
+        const b = posByKey.get(primary.neighborPublicKey);
         if (!a || !b) return null;
-        const label = `${e.nodeName || e.publicKey.substring(0, 8)} ↔ ${e.neighborName || e.neighborPublicKey.substring(0, 8)}${e.snr != null ? ` (${e.snr.toFixed(1)} dB)` : ''}`;
-        return { key: `nb-${e.publicKey}-${e.neighborPublicKey}`, from: a, to: b, label };
+        const label = reverse ? `${describe(primary)} · ${describe(reverse)}` : describe(primary);
+        return { key: `nb-${pairKey}`, from: a, to: b, label };
       })
       .filter((s): s is NonNullable<typeof s> => s !== null);
   }, [showNeighbors, neighborEdges, positioned]);
@@ -953,6 +996,8 @@ export const MeshCoreMap: React.FC<MeshCoreMapProps> = ({
         setShowNeighbors={setShowNeighbors}
         showCrossSourceLinks={showCrossSourceLinks}
         setShowCrossSourceLinks={setShowCrossSourceLinks}
+        showRepeatersOnly={showRepeatersOnly}
+        setShowRepeatersOnly={setShowRepeatersOnly}
         showLocalMarkers={showLocalMarkers}
         setShowLocalMarkers={setShowLocalMarkers}
         canWriteLocalMarkers={canWriteLocalMarkers}

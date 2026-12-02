@@ -65,6 +65,9 @@ import {
   prepareMeshCoreReception,
   type CrossSourceTags,
 } from '../services/crossSourceCorrelation.js';
+import { buildUnifiedChannelGroups } from '../services/unifiedChannelGroups.js';
+import { resolveUnifiedSenders } from '../services/unifiedSendEligibility.js';
+import { loadMqttConsentHiddenSet, dropMessagesNamingHiddenNodes, dropPacketsNamingHiddenNodes, dropRowsNamingHiddenNodes, isAnonymousViewer } from '../utils/mqttConsentVisibility.js';
 
 const router = Router();
 
@@ -146,107 +149,42 @@ router.get('/channels', async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const isAdmin = user?.isAdmin ?? false;
-
-    // Virtual channels and their permissions are global (not per-source), so
-    // load them once up front rather than per source in the loop below.
-    const [sources, virtualChannels, readableVirtualIds] = await Promise.all([
-      databaseService.sources.getAllSources(),
-      loadEnabledVirtualChannels(),
-      getUserReadableVirtualChannelIds(user, isAdmin),
-    ]);
-    // Modem preset per source — used as the fallback display name for
-    // empty-named slot 0 so TCP and MQTT-side rows for the same logical
-    // channel collapse to one picker entry.
-    const sourcePresets = await loadSourcePresetNames(sources.map((s) => s.id));
-
-    type ChannelSourceRef = { sourceId: string; sourceName: string; channelNumber: number };
-    // Group case-insensitively so cross-device casing drift (e.g. one source
-    // stores "primary", another stores "" → "Primary") doesn't split the
-    // unified picker into two entries that each show only half the messages.
-    // Key is `name.toLowerCase()`; we keep the first-seen casing for display
-    // but upgrade to a non-synthesized casing when one shows up later, so a
-    // device-set name wins over the synthetic `Primary` fallback.
-    const byName = new Map<string, { displayName: string; sources: ChannelSourceRef[] }>();
-    const upsert = (name: string, ref: ChannelSourceRef) => {
-      const key = name.toLowerCase();
-      const entry = byName.get(key);
-      if (entry) {
-        entry.sources.push(ref);
-        // Prefer a device-stored casing over the synthetic "Primary" fallback;
-        // otherwise keep first-seen.
-        if (entry.displayName === PRIMARY_CHANNEL_NAME && name !== PRIMARY_CHANNEL_NAME) {
-          entry.displayName = name;
-        }
-      } else {
-        byName.set(key, { displayName: name, sources: [ref] });
-      }
-    };
-
-    await Promise.all(
-      sources.map(async (source) => {
-        // Check messages:read once per source (covers DMs and acts as "broad
-        // read" grant). Per-channel read is checked individually below.
-        const canReadMessages = isAdmin || (user
-          ? await databaseService.checkPermissionAsync(user.id, 'messages', 'read', source.id)
-          : false);
-
-        try {
-          const chans = await databaseService.channels.getAllChannels(source.id);
-          const presetName = sourcePresets.get(source.id) ?? null;
-          for (const c of chans) {
-            const name = unifiedChannelDisplayName(c as any, presetName);
-            if (!name) continue; // disabled or unused slot
-            const channelNum = (c as any).id as number;
-            const canReadChannel = canReadMessages || (user
-              ? await databaseService.checkPermissionAsync(
-                  user.id,
-                  `channel_${channelNum}`,
-                  'read',
-                  source.id,
-                )
-              : false);
-            if (!canReadChannel) continue;
-            upsert(name, {
-              sourceId: source.id,
-              sourceName: source.name,
-              channelNumber: channelNum,
-            });
-          }
-        } catch (err) {
-          logger.warn(`Failed to load channels for source ${source.id}:`, err);
-        }
-
-        // Virtual channels are global — every channel-database entry decrypts
-        // packets from every source — so each virtual channel is surfaced
-        // under every source at the synthetic channel number
-        // `CHANNEL_DB_OFFSET + vcId` (same encoding used for stored message
-        // rows; see meshtasticManager.ts dual-insert path). If a virtual
-        // channel shares a name with a physical slot on the same source, both
-        // entries collapse into the same `byName` group so the picker shows
-        // one option; the `/messages` endpoint will union both channel
-        // numbers when fetching.
-        for (const vc of virtualChannels) {
-          if (vc.id == null) continue;
-          if (!canReadVirtualChannel(vc.id, readableVirtualIds)) continue;
-          const name = (vc.name ?? '').trim();
-          if (!name) continue;
-          upsert(name, {
-            sourceId: source.id,
-            sourceName: source.name,
-            channelNumber: CHANNEL_DB_OFFSET + vc.id,
-          });
-        }
-      })
+    const groups = await buildUnifiedChannelGroups(user, isAdmin);
+    // Public shape: exactly sourceId/sourceName/channelNumber per ref.
+    res.json(
+      groups.map((g) => ({
+        name: g.name,
+        sources: g.sources.map(({ sourceId, sourceName, channelNumber }) => ({
+          sourceId,
+          sourceName,
+          channelNumber,
+        })),
+      }))
     );
-
-    const result = Array.from(byName.values())
-      .map(({ displayName, sources: srcs }) => ({ name: displayName, sources: srcs }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    res.json(result);
   } catch (error) {
     logger.error('Error fetching unified channels:', error);
     res.status(500).json({ error: 'Failed to fetch unified channels' });
+  }
+});
+
+/**
+ * GET /api/unified/senders
+ *
+ * The channel list of `/channels`, annotated with whether THIS viewer can send
+ * on each (channel, source) pair right now: permission, source type, live
+ * connection and transmit state. Live state, so it is a separate, uncached
+ * endpoint rather than extra fields on `/channels`. Anonymous viewers get an
+ * empty list before any manager or permission work.
+ */
+router.get('/senders', async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    if (isAnonymousViewer(user)) return ok(res, { channels: [] });
+    const groups = await buildUnifiedChannelGroups(user, user.isAdmin ?? false);
+    return ok(res, { channels: await resolveUnifiedSenders(user, groups) });
+  } catch (error) {
+    logger.error('Error resolving unified senders:', error);
+    return fail(res, 500, 'INTERNAL_ERROR', 'Failed to resolve senders');
   }
 });
 
@@ -287,6 +225,7 @@ router.get('/channels', async (req: Request, res: Response) => {
  *     toNodeNum, toNodeId,
  *     channel, channelName,
  *     text, emoji, replyId,
+ *     deliveryState?, ackFailed?, routingErrorReceived?, // Meshtastic: from our own sent row only
  *     meshcoreRowRefs?,                 // MeshCore non-reaction: dedupKey of each row behind it
  *     reactionEmoji?, reactionTargetRefs?, // MeshCore reaction: emoji; target row dedupKeys ([] = unmatched)
  *     timestamp,        // canonical device time (earliest rxTime seen) — for display.
@@ -371,6 +310,21 @@ router.get('/messages', async (req: Request, res: Response) => {
        * client shows the sender's clock offset from it. Absent on room posts.
        */
       senderTimestamp?: number | null;
+      /** MeshCore entry (#6500): region name of the first reception that has one; a reply reuses it. */
+      scopeName?: string;
+      /**
+       * Meshtastic Data.bitfield bit 2 (#6449): the sender flagged this packet
+       * as sent by an automation. True when any reception carried the bit.
+       * Absent on MeshCore entries (no such flag).
+       */
+      isAutomation?: boolean;
+      /**
+       * Meshtastic delivery state of OUR OWN sent row (pending / delivered /
+       * confirmed / failed). Absent on received-only packets and MeshCore entries.
+       */
+      deliveryState?: string | null;
+      ackFailed?: boolean;
+      routingErrorReceived?: boolean;
     };
 
     const merged = new Map<string, Merged>();
@@ -743,6 +697,9 @@ router.get('/messages', async (req: Request, res: Response) => {
           }
         }
 
+        // #5156: an anonymous caller loses messages from/to consent-hidden nodes.
+        msgs = dropMessagesNamingHiddenNodes(msgs, await loadMqttConsentHiddenSet(req.user, [source.id]), source.id);
+
         // Sender names for this page only, not every node on the source: the
         // whole-source load cost ~250 ms per 10 s poll on a 17k-node install.
         // A failed lookup leaves names blank; the messages still come through.
@@ -797,13 +754,27 @@ router.get('/messages', async (req: Request, res: Response) => {
             xeddsaSigned: m.xeddsaSigned ?? null,
           };
 
+          // Only our own sent row carries delivery state; received rows leave
+          // all three empty.
+          const hasDelivery = m.deliveryState != null || !!m.ackFailed || !!m.routingErrorReceived;
+
           const existing = merged.get(dedupKey);
           if (existing) {
             existing.receptions.push(reception);
+            // Upgrade delivery state if the sent row arrived after a received
+            // copy from another source (same ordering reason as below).
+            if (hasDelivery && existing.deliveryState == null && !existing.ackFailed && !existing.routingErrorReceived) {
+              existing.deliveryState = m.deliveryState ?? null;
+              existing.ackFailed = !!m.ackFailed;
+              existing.routingErrorReceived = !!m.routingErrorReceived;
+            }
             // Canonical = earliest heard
             if (canonical < existing.timestamp) existing.timestamp = canonical;
             // createdAt = earliest DB arrival across all receptions (#3122)
             if (m.createdAt < existing.createdAt) existing.createdAt = m.createdAt;
+            // The bit is set by the sender, so any reception that saw it
+            // speaks for the whole packet (#6449).
+            if (m.isAutomation) existing.isAutomation = true;
             // Upgrade sender display names if a later source knows the node
             // and the first-seen entry didn't. Common when one source's
             // nodes.getAllNodes failed or simply hasn't learned the sender yet.
@@ -858,6 +829,14 @@ router.get('/messages', async (req: Request, res: Response) => {
               timestamp: canonical,
               createdAt: m.createdAt,
               receptions: [reception],
+              ...(m.isAutomation ? { isAutomation: true } : {}),
+              ...(hasDelivery
+                ? {
+                    deliveryState: m.deliveryState ?? null,
+                    ackFailed: !!m.ackFailed,
+                    routingErrorReceived: !!m.routingErrorReceived,
+                  }
+                : {}),
             });
           }
         }
@@ -879,6 +858,7 @@ router.get('/messages', async (req: Request, res: Response) => {
       // are in createdAt order) and carries the sender second for the offset.
       // A room post replays on login, so it keeps the sender's time.
       const roomPost = m.messageType === 'room_post';
+      const scopeName = cluster.members.find((x) => x.row.scopeName?.trim())?.row.scopeName ?? undefined;
       merged.set(cluster.dedupKey, {
         dedupKey: cluster.dedupKey,
         packetId: null,
@@ -899,6 +879,7 @@ router.get('/messages', async (req: Request, res: Response) => {
         timestamp: roomPost ? m.timestamp : m.createdAt,
         createdAt: m.createdAt,
         ...(roomPost ? {} : { senderTimestamp: storedWireSecond(m) }),
+        ...(scopeName ? { scopeName } : {}),
         ...(refs.reactionEmoji
           ? { reactionEmoji: refs.reactionEmoji, reactionTargetRefs: refs.reactionTargetRefs ?? [] }
           : { meshcoreRowRefs: refs.rowRefs }),
@@ -1208,7 +1189,12 @@ router.get('/packets', async (req: Request, res: Response) => {
           isAdmin,
           source.id
         );
-        const visible = filterPacketsByPermissions(raw, allowedChannels, isAdmin, canReadMessages);
+        // #5156: an anonymous caller loses packets from/to consent-hidden nodes.
+        const visible = dropPacketsNamingHiddenNodes(
+          filterPacketsByPermissions(raw, allowedChannels, isAdmin, canReadMessages),
+          await loadMqttConsentHiddenSet(user, [source.id]),
+          source.id,
+        );
         const tagged = visible.map((r) => withCrossSourceFields(
           { ...r, sourceId: source.id, sourceName: source.name },
           classifyMeshtasticReception(crossIndex, {
@@ -1333,10 +1319,16 @@ router.get('/packets/distribution', async (req: Request, res: Response) => {
           const dist = await meshcorePacketLogService.getDistribution({ sourceId: source.id, since });
           return { source, protocol: 'meshcore' as const, mc: dist, byDevice: [] as any[], byType: [] as any[] };
         }
-        const [byDevice, byType] = await Promise.all([
-          packetLogService.getPacketCountsByNodeAsync({ since, limit: 10, sourceId: source.id }),
+        // #5156: an anonymous caller's top senders leave out consent-hidden
+        // nodes. Read enough extra rows that the top 10 are the top 10 visible.
+        const hidden = await loadMqttConsentHiddenSet(user, [source.id]);
+        const [byDeviceRaw, byType] = await Promise.all([
+          hidden.blocksAll(source.id)
+            ? Promise.resolve([])
+            : packetLogService.getPacketCountsByNodeAsync({ since, limit: 10 + hidden.nodeNumsFor(source.id).length, sourceId: source.id }),
           packetLogService.getPacketCountsByPortnumAsync({ since, sourceId: source.id }),
         ]);
+        const byDevice = dropRowsNamingHiddenNodes(byDeviceRaw, hidden, () => source.id, (row) => [row.from_node]).slice(0, 10);
         return { source, protocol: 'meshtastic' as const, mc: null, byDevice: byDevice as any[], byType: byType as any[] };
       })
     );

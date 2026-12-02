@@ -81,6 +81,19 @@ All mode and range preferences are stored in your browser's local storage. They 
 
 To reset a widget's mode, click the `~` (Chart) button. To reset a gauge range, type in the desired values in the min/max inputs.
 
+## Fixed Y-Axis Range {#fixed-y-axis-range}
+
+By default a chart scales its Y axis to the data. A fixed range keeps the scale steady, so two charts compare at a glance or one spike does not flatten the rest.
+
+1. Switch the widget to **Chart** mode.
+2. Click the ruler button in the widget header (**Y-axis range**).
+3. Enter **Y min**, **Y max** or both. Leave a field blank to auto-scale that end.
+4. Click **Apply**. Click **Reset to auto** to remove the range.
+
+Y min must be less than Y max. Values outside the range are clipped. Enter values in the unit the chart shows; MeshMonitor stores them in the base unit (for example Celsius), so a unit change does not move your range. The ruler button gets an accent colour while a range is active.
+
+Unlike gauge ranges, Y-axis ranges save on the server per source (the `dashboardChartYRange` setting), so every viewer of that dashboard sees them. Only users who can edit the dashboard see the ruler button.
+
 ## Clean Telemetry Outliers
 
 A faulty sensor can log a spike that flattens the rest of a chart. **Clean outliers** removes those readings and keeps the rest of the history. Only admins see it.
@@ -124,6 +137,29 @@ If telemetry changed after the preview, MeshMonitor asks you to run the preview 
 **Latest** shows the newest reading of each node for each source, as cards you can search, filter by source and type, and sort. The star on a reading adds it to, or removes it from, **that source's** favorites. The star shows only where you hold `settings:write` on that source. The view refreshes every 60 seconds.
 
 Visibility follows the per-source rules for node telemetry: the source needs `nodes:read`, a Meshtastic node needs its channel's map visibility, and the position readings of a private node need the private-position permission.
+
+## Node Time Zone {#node-time-zone}
+
+Telemetry charts show times in the **node's** time zone, not your browser's. A node in Chicago reads 06:00 at its own sunrise, wherever you view it from. MeshMonitor stores every time in UTC and converts only for display.
+
+A caption under the panel title names the zone and where it came from, for example *Times in America/Chicago (from position)*. MeshMonitor picks the zone in this order:
+
+1. **Override.** A zone someone set by hand for this node.
+2. **From position.** The zone at the node's position: its Position Override if it has one, else its GPS fix. MeshMonitor looks it up on the server, with no outside service. It does not store the result, so a node that moves gets its new zone on the next read.
+3. **Server.** The zone of the MeshMonitor server or container (its `TZ`), when the node has no position and no override.
+
+The zone follows the map's position rules. If you cannot see a node's position, for example a private Position Override without the private-position permission, you get the server zone, and the override stays hidden too.
+
+### Set a Timezone Override
+
+A user with `nodes:write` on the node's source sees a **Timezone override** list next to the caption, in the node's telemetry panel. This works for Meshtastic and MeshCore nodes alike.
+
+- Pick a zone to pin the node to it. Use this for a node with no GPS, or one whose position sits near a zone border.
+- Pick **Automatic** to clear the override and go back to the position or server zone.
+
+Dashboard favorite charts use the same zone and show the caption, but you set the override from the node's own telemetry panel. CSV exports keep their UTC ISO timestamps.
+
+The API is `GET /api/nodes/timezone?sourceId=&nodeId=` and `PUT /api/nodes/timezone` with `{ sourceId, nodeId, timeZone }` (`null` clears). See the [API reference](/development/api-reference).
 
 ## Limitations
 

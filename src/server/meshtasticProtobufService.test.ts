@@ -327,6 +327,23 @@ describe('MeshtasticProtobufService', () => {
       expect(decoded.nodeInfo.isFavorite).toBe(true);
     });
 
+    it('encodes the radio NodeDB flags Android 2.8 reads (#5921)', async () => {
+      if (!requireProtobufs()) return;
+      const result = await service.createNodeInfo({
+        nodeNum: 987654321,
+        user: { id: '!3ade68b1', longName: 'Signed', shortName: 'SIG', hwModel: 43 },
+        isKeyManuallyVerified: true,
+        isMuted: true,
+        hasXeddsaSigned: true,
+        heardOnCurrentLora: true,
+      });
+      const decoded = decodeFromRadio(result!);
+      expect(decoded.nodeInfo.isKeyManuallyVerified).toBe(true);
+      expect(decoded.nodeInfo.isMuted).toBe(true);
+      expect(decoded.nodeInfo.hasXeddsaSigned).toBe(true);
+      expect(decoded.nodeInfo.heardOnCurrentLora).toBe(true);
+    });
+
     it('should create NodeInfo without viaMqtt when not provided', async () => {
       if (!requireProtobufs()) return;
       const result = await service.createNodeInfo({
@@ -424,6 +441,32 @@ describe('MeshtasticProtobufService', () => {
       expect(Number.isInteger(parsed!.data.snr)).toBe(false);
       // The OTA NodeInfo must not carry the on-disk-only snr_q4 field.
       expect(parsed!.data.snrQ4).toBeUndefined();
+    });
+  });
+
+  // #6575: Android 2.8.5 reads is_licensed on the local node to allow a DM to a
+  // keyless node, and is_unmessagable (optional) before falling back to role.
+  describe('createNodeInfo User flags (#6575)', () => {
+    it('carries is_licensed and an explicit is_unmessagable', async () => {
+      if (!requireProtobufs()) return;
+      const result = await service.createNodeInfo({
+        nodeNum: 0x12345678,
+        user: { id: '!12345678', longName: 'K1ABC', shortName: 'K1', hwModel: 1, role: 2, isLicensed: true, isUnmessagable: false },
+      });
+      const parsed = service.parseIncomingData(result!);
+      expect(parsed!.data.user.isLicensed).toBe(true);
+      expect(parsed!.data.user.isUnmessagable).toBe(false);
+    });
+
+    it('leaves is_unmessagable unset when it is not known', async () => {
+      if (!requireProtobufs()) return;
+      const result = await service.createNodeInfo({
+        nodeNum: 0x12345678,
+        user: { id: '!12345678', longName: 'N', shortName: 'N', hwModel: 1 },
+      });
+      const parsed = service.parseIncomingData(result!);
+      expect(parsed!.data.user.isLicensed).toBeFalsy();
+      expect(parsed!.data.user.isUnmessagable ?? null).toBeNull();
     });
   });
 

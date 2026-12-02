@@ -7,7 +7,7 @@
  *
  * Supports SQLite, PostgreSQL, and MySQL through Drizzle ORM.
  */
-import { eq, desc, sql, and, or, lte, isNull, ne, asc, inArray, type SQL } from 'drizzle-orm';
+import { eq, desc, sql, and, or, lte, isNull, isNotNull, ne, asc, inArray, type SQL } from 'drizzle-orm';
 import {
   readMessagesSqlite,
 } from '../schema/notifications.js';
@@ -17,7 +17,7 @@ import {
 import { BaseRepository, DrizzleDatabase, SourceScope } from './base.js';
 import { DatabaseType, DbPushSubscription } from '../types.js';
 import { logger } from '../../utils/logger.js';
-import { defaultNotificationPreferences } from '../../utils/notificationDefaults.js';
+import { defaultNotificationPreferences, MESH_PREFERENCES_SOURCE_ID } from '../../utils/notificationDefaults.js';
 
 // Re-export for convenience
 export type { DbPushSubscription } from '../types.js';
@@ -26,12 +26,16 @@ export type { DbPushSubscription } from '../types.js';
 export interface MutedChannel {
   channelId: number;
   muteUntil: number | null;
+  /** #6490: mention alerts still get through this mute. */
+  allowMentions?: boolean;
 }
 
 /** A single DM mute rule. muteUntil is Unix ms; null = indefinite. */
 export interface MutedDM {
   nodeUuid: string;
   muteUntil: number | null;
+  /** #6490: mention alerts still get through this mute. */
+  allowMentions?: boolean;
 }
 
 /**
@@ -307,7 +311,13 @@ export class NotificationsRepository extends BaseRepository {
    * Save notification preferences for a user (insert or update).
    * Keeps branching: MySQL uses onDuplicateKeyUpdate, SQLite lacks notifyOnChannelMessage column.
    */
-  async saveUserPreferences(userId: number, prefs: NotificationPreferences, sourceId?: string): Promise<boolean> {
+  async saveUserPreferences(
+    userId: number,
+    prefs: NotificationPreferences,
+    sourceId?: string,
+    /** Mesh-wide row only (#5729): mark it saved, and/or set its push source list. */
+    meshOpts?: { meshDefaultsSaved?: boolean; pushSourceIds?: string[] | null },
+  ): Promise<boolean> {
     if (!Number.isInteger(userId) || userId <= 0) {
       logger.error(`Invalid userId: ${userId}`);
       return false;
@@ -349,6 +359,10 @@ export class NotificationsRepository extends BaseRepository {
       messageBodyTemplate: prefs.messageBodyTemplate ?? null,
       messageTextMaxPush: prefs.messageTextMaxPush ?? null,
       messageTextMaxApprise: prefs.messageTextMaxApprise ?? null,
+      ...(meshOpts?.meshDefaultsSaved !== undefined ? { meshDefaultsSaved: meshOpts.meshDefaultsSaved } : {}),
+      ...(meshOpts?.pushSourceIds !== undefined
+        ? { pushSourceIds: meshOpts.pushSourceIds === null ? null : JSON.stringify(meshOpts.pushSourceIds) }
+        : {}),
       updatedAt: now,
     };
 
@@ -419,6 +433,112 @@ export class NotificationsRepository extends BaseRepository {
       logger.error(`Failed to save preferences for user ${userId}:`, error);
       return false;
     }
+  }
+
+  /**
+   * The user's mesh-wide row (#5729), or null when there is none.
+   *
+   * `saved` is false for a row that only holds `pushSourceIds` (made by
+   * migration 235 or by a push subscription): its preference columns are then
+   * not the user's choice and must be ignored. `pushSourceIds` null means
+   * "every source the user can read".
+   */
+  async getMeshPreferences(
+    userId: number,
+    opts?: { rethrow?: boolean },
+  ): Promise<{ prefs: NotificationPreferences; saved: boolean; pushSourceIds: string[] | null } | null> {
+    if (!Number.isInteger(userId) || userId <= 0) return null;
+    try {
+      const { userNotificationPreferences: t } = this.tables;
+      const rows = await this.db
+        .select()
+        .from(t)
+        .where(and(eq(t.userId, userId), eq(t.sourceId, MESH_PREFERENCES_SOURCE_ID)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const row = rows[0] as Record<string, unknown>;
+      return {
+        prefs: this.mapPreferencesRow(row),
+        saved: Boolean(row.meshDefaultsSaved),
+        pushSourceIds: parsePushSourceIds(row.pushSourceIds),
+      };
+    } catch (error) {
+      logger.error(`Failed to get mesh-wide preferences for user ${userId}:`, error);
+      if (opts?.rethrow) throw error;
+      return null;
+    }
+  }
+
+  /**
+   * Set the mesh-wide row's push source list without touching anything else.
+   * With no row yet, writes one that holds only the list (`meshDefaultsSaved`
+   * false, every opt-in switch off), so a raw "who has X on" query never
+   * counts it.
+   */
+  async setPushSourceIds(userId: number, pushSourceIds: string[] | null): Promise<void> {
+    const { userNotificationPreferences: t } = this.tables;
+    const now = this.now();
+    const value = pushSourceIds === null ? null : JSON.stringify([...new Set(pushSourceIds)].sort());
+    const existing = await this.db
+      .select({ id: t.id })
+      .from(t)
+      .where(and(eq(t.userId, userId), eq(t.sourceId, MESH_PREFERENCES_SOURCE_ID)))
+      .limit(1);
+    if (existing.length > 0) {
+      await this.db
+        .update(t)
+        .set({ pushSourceIds: value, updatedAt: now })
+        .where(and(eq(t.userId, userId), eq(t.sourceId, MESH_PREFERENCES_SOURCE_ID)));
+      return;
+    }
+    // The active-schema union does not type `insert` across dialects; the
+    // values are plain columns every backend has.
+    const db = this.db as unknown as { insert: (table: unknown) => { values: (v: Record<string, unknown>) => Promise<unknown> } };
+    await db.insert(t).values({
+      userId,
+      sourceId: MESH_PREFERENCES_SOURCE_ID,
+      notifyOnMessage: false,
+      notifyOnDirectMessage: false,
+      appriseEnabled: false,
+      notifyOnNewNode: false,
+      notifyOnTraceroute: false,
+      notifyOnInactiveNode: false,
+      notifyOnLowBattery: false,
+      notifyOnWaypoint: false,
+      ...(this.isSQLite() ? {} : { notifyOnChannelMessage: false }),
+      pushSourceIds: value,
+      meshDefaultsSaved: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  /**
+   * Delete the user's row for one source: the source falls back to the
+   * mesh-wide default (#5729). Returns true when a row was removed.
+   */
+  async deleteUserPreferences(userId: number, sourceId: string): Promise<boolean> {
+    const { userNotificationPreferences: t } = this.tables;
+    const existing = await this.db
+      .select({ id: t.id })
+      .from(t)
+      .where(and(eq(t.userId, userId), eq(t.sourceId, sourceId)))
+      .limit(1);
+    if (existing.length === 0) return false;
+    await this.db.delete(t).where(and(eq(t.userId, userId), eq(t.sourceId, sourceId)));
+    return true;
+  }
+
+  /** The source ids (real sources only) this user has an override row for. */
+  async getOverrideSourceIds(userId: number): Promise<string[]> {
+    const { userNotificationPreferences: t } = this.tables;
+    const rows = await this.db
+      .select({ sourceId: t.sourceId })
+      .from(t)
+      .where(eq(t.userId, userId));
+    return (rows as Array<{ sourceId: string }>)
+      .map(r => r.sourceId)
+      .filter(id => id !== '' && id !== MESH_PREFERENCES_SOURCE_ID);
   }
 
   /**
@@ -501,6 +621,7 @@ export class NotificationsRepository extends BaseRepository {
         .select({
           userId: t.userId,
           sourceId: t.sourceId,
+          meshDefaultsSaved: t.meshDefaultsSaved,
           notifyOnInactiveNode: t.notifyOnInactiveNode,
           notifyOnMessage: t.notifyOnMessage,
           appriseEnabled: t.appriseEnabled,
@@ -511,7 +632,7 @@ export class NotificationsRepository extends BaseRepository {
         .where(inArray(t.userId, flaggedUserIds))
         .orderBy(asc(t.userId), asc(t.sourceId));
 
-      return rows.map((r: {
+      return rows.filter(isLiveRow).map((r: {
         userId: number;
         sourceId: string;
         notifyOnInactiveNode: boolean | number | null;
@@ -563,6 +684,7 @@ export class NotificationsRepository extends BaseRepository {
         .select({
           userId: t.userId,
           sourceId: t.sourceId,
+          meshDefaultsSaved: t.meshDefaultsSaved,
           notifyOnWaypoint: t.notifyOnWaypoint,
           waypointRadiusKm: t.waypointRadiusKm,
           waypointCenterLat: t.waypointCenterLat,
@@ -572,7 +694,7 @@ export class NotificationsRepository extends BaseRepository {
         .where(inArray(t.userId, flaggedUserIds))
         .orderBy(asc(t.userId), asc(t.sourceId));
 
-      return rows.map((r: {
+      return rows.filter(isLiveRow).map((r: {
         userId: number;
         sourceId: string;
         notifyOnWaypoint: boolean | number | null;
@@ -632,6 +754,7 @@ export class NotificationsRepository extends BaseRepository {
         .select({
           userId: t.userId,
           sourceId: t.sourceId,
+          meshDefaultsSaved: t.meshDefaultsSaved,
           notifyOnLowBattery: t.notifyOnLowBattery,
           notifyOnMessage: t.notifyOnMessage,
           appriseEnabled: t.appriseEnabled,
@@ -644,7 +767,7 @@ export class NotificationsRepository extends BaseRepository {
         .where(inArray(t.userId, flaggedUserIds))
         .orderBy(asc(t.userId), asc(t.sourceId));
 
-      return rows.map((r: {
+      return rows.filter(isLiveRow).map((r: {
         userId: number;
         sourceId: string;
         notifyOnLowBattery: boolean | number | null;
@@ -691,7 +814,9 @@ export class NotificationsRepository extends BaseRepository {
         .from(t)
         .where(eq(t.userId, userId))
         .orderBy(asc(t.sourceId));
-      return rows.map((row: Record<string, unknown>) => ({ sourceId: row.sourceId as string, prefs: this.mapPreferencesRow(row) }));
+      return (rows as Array<Record<string, unknown>>)
+        .filter(row => isLiveRow(row as { sourceId: string; meshDefaultsSaved?: unknown }))
+        .map((row: Record<string, unknown>) => ({ sourceId: row.sourceId as string, prefs: this.mapPreferencesRow(row) }));
     } catch (error) {
       logger.error(`Failed to get preference rows for user ${userId}:`, error);
       return [];
@@ -764,12 +889,14 @@ export class NotificationsRepository extends BaseRepository {
         let inserted = 0;
         for (const msg of messages) {
           try {
-            await db.insert(readMessagesSqlite).values({
+            // Count real inserts only: a row this user already has is not
+            // newly marked (matches PG/MySQL rowCount).
+            const result = await db.insert(readMessagesSqlite).values({
               userId: effectiveUserId,
               messageId: msg.id,
               readAt: now,
             }).onConflictDoNothing();
-            inserted++;
+            inserted += result.changes;
           } catch {
             // Ignore duplicates
           }
@@ -899,12 +1026,14 @@ export class NotificationsRepository extends BaseRepository {
         let inserted = 0;
         for (const msg of messages) {
           try {
-            await db.insert(readMessagesSqlite).values({
+            // Count real inserts only: a row this user already has is not
+            // newly marked (matches PG/MySQL rowCount).
+            const result = await db.insert(readMessagesSqlite).values({
               userId: effectiveUserId,
               messageId: msg.id,
               readAt: now,
             }).onConflictDoNothing();
-            inserted++;
+            inserted += result.changes;
           } catch {
             // Ignore duplicates
           }
@@ -1009,12 +1138,14 @@ export class NotificationsRepository extends BaseRepository {
         let inserted = 0;
         for (const msg of messages) {
           try {
-            await db.insert(readMessagesSqlite).values({
+            // Count real inserts only: a row this user already has is not
+            // newly marked (matches PG/MySQL rowCount).
+            const result = await db.insert(readMessagesSqlite).values({
               userId: effectiveUserId,
               messageId: msg.id,
               readAt: now,
             }).onConflictDoNothing();
-            inserted++;
+            inserted += result.changes;
           } catch {
             // Ignore duplicates
           }
@@ -1114,9 +1245,8 @@ export class NotificationsRepository extends BaseRepository {
    * `m.id = rm.messageId AND rm.userId = ?` (authenticated) pattern used by
    * the unread-count queries.
    *
-   * Note: the SQLite schema uses `messageId` as the PRIMARY KEY (no separate
-   * `userId` per row prior to multi-user). The PG/MySQL schemas use `userId`
-   * as a real column. Drizzle handles the column-name mapping per dialect.
+   * Every backend keys a read row by (message, user); SQLite since migration
+   * 242 (#6505). Drizzle handles the column-name mapping per dialect.
    */
   private unreadJoinOn(userId: number | null) {
     const messages = this.tables.messages;
@@ -1253,6 +1383,60 @@ export class NotificationsRepository extends BaseRepository {
     } catch (error) {
       logger.error('Error getting batch unread DM counts:', error);
       return {};
+    }
+  }
+
+  /**
+   * Unread channel replies and tapbacks to messages THIS source's own node
+   * sent (#5254). Returns `{ id, channel }` per row so a caller can both count
+   * them and mark exactly that set read.
+   *
+   * A reply names its parent only by packet id (`replyId`). The parent here
+   * was sent by `localNodeNum` on `sourceId`, and every such row is keyed
+   * `${sourceId}_${localNodeNum}_${packetId}` (outbound sends and inbound
+   * inserts alike), so the parent check is a primary-key lookup rather than
+   * a suffix match on `id`.
+   *
+   * Filters mirror `getUnreadCountsByChannelAsync`: text port, not a DM, not
+   * from the local node. Plain replies and tapbacks (`emoji = 1`) both count.
+   */
+  async getUnreadOwnReplyRowsAsync(
+    localNodeId: string,
+    localNodeNum: number,
+    userId: number | null,
+    sourceId: string
+  ): Promise<Array<{ id: string; channel: number }>> {
+    const messages = this.tables.messages;
+    const readMessages = this.tables.readMessages;
+    const prefix = `${sourceId}_${localNodeNum}_`;
+    // MySQL reads `||` as OR, so it needs CONCAT. No CAST there: a cast gives
+    // the result the connection collation at IMPLICIT strength, which clashes
+    // with `messages.id` ("Illegal mix of collations"). The bare number keeps
+    // the result coercible, so the column's collation wins and the PK serves.
+    const parentId = this.isMySQL()
+      ? sql`CONCAT(${prefix}, ${messages.replyId})`
+      : sql`${prefix} || CAST(${messages.replyId} AS TEXT)`;
+
+    try {
+      const rows: Array<{ id: unknown; channel: unknown }> = await this.db
+        .select({ id: messages.id, channel: messages.channel })
+        .from(messages)
+        .leftJoin(readMessages, this.unreadJoinOn(userId)!)
+        .where(
+          and(
+            isNull(readMessages.messageId),
+            eq(messages.portnum, 1),
+            ne(messages.channel, -1),
+            ne(messages.fromNodeId, localNodeId),
+            isNotNull(messages.replyId),
+            this.withSourceScope(messages, sourceId),
+            sql`EXISTS (SELECT 1 FROM messages parent WHERE parent.id = ${parentId})`
+          )
+        );
+      return rows.map((row) => ({ id: String(row.id), channel: Number(row.channel) }));
+    } catch (error) {
+      logger.error('Error getting unread replies to own messages:', error);
+      return [];
     }
   }
 
@@ -1418,6 +1602,25 @@ export class NotificationsRepository extends BaseRepository {
       messageTextMaxPush: positiveIntOrNull(row.messageTextMaxPush),
       messageTextMaxApprise: positiveIntOrNull(row.messageTextMaxApprise),
     };
+  }
+}
+
+/**
+ * False for a mesh-wide row the user never saved (#5729): it holds only the
+ * push source list, so its preference columns must not count as settings.
+ */
+function isLiveRow(row: { sourceId: string; meshDefaultsSaved?: unknown }): boolean {
+  return row.sourceId !== MESH_PREFERENCES_SOURCE_ID || Boolean(row.meshDefaultsSaved);
+}
+
+/** A stored push source list: an array of ids, or null for "every source". */
+function parsePushSourceIds(value: unknown): string[] | null {
+  if (typeof value !== 'string' || value.length === 0) return null;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : null;
+  } catch {
+    return null;
   }
 }
 

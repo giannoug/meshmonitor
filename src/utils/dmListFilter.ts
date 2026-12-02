@@ -1,4 +1,5 @@
 import type { DmFilter } from '../types/ui.js';
+import { getUserDisplayName } from './nodeHelpers.js';
 
 export interface DmFilterSubject {
   unread: boolean;
@@ -36,7 +37,7 @@ export interface DmListEntry {
   nodeNum: number;
   isFavorite?: boolean;
   lastHeard?: number;
-  user?: { longName?: string };
+  user?: { longName?: string; shortName?: string; id?: string };
   unreadCount: number;
   lastMessageTime: number;
 }
@@ -91,7 +92,7 @@ export function compareDmListEntries<T extends DmListEntry>(
   if (heardDiff !== 0) return heardDiff;
 
   // 3. Deterministic alphabetical fallback
-  return (a.user?.longName || `Node ${a.nodeNum}`).localeCompare(b.user?.longName || `Node ${b.nodeNum}`);
+  return getUserDisplayName(a.user, a.nodeNum).localeCompare(getUserDisplayName(b.user, b.nodeNum));
 }
 
 /**

@@ -7,9 +7,18 @@
 import type { WireWaypoint } from './services/waypointGeofence.js';
 import { loadProtobufDefinitions, getProtobufRoot, type FromRadio, type MeshPacket } from './protobufLoader.js';
 import { logger } from '../utils/logger.js';
-import { PortNum, DEFAULT_HOP_LIMIT, resolveHopLimit, WANT_CONFIG_NONCE_FULL } from './constants/meshtastic.js';
+import { PortNum, DEFAULT_HOP_LIMIT, resolveHopLimit, WANT_CONFIG_NONCE_FULL, DATA_BITFIELD_IS_AUTOMATION } from './constants/meshtastic.js';
 import { decodeTakV2Payload, takV2Variant, takV2DictName, TAK_V2_UNCOMPRESSED } from './takV2Decoder.js';
 import { safeJson } from './utils/redactSecrets.js';
+
+/**
+ * `Data.bitfield` fields for a client-built packet (#6449). An automation send
+ * sets `is_automation` (bit 2); a manual send leaves `bitfield` absent so its
+ * wire bytes are unchanged. Firmware ORs its own bits in with `|=`.
+ */
+export function automationBitfield(isAutomation?: boolean): { bitfield?: number } {
+  return isAutomation ? { bitfield: DATA_BITFIELD_IS_AUTOMATION } : {};
+}
 
 /**
  * Hand-encode `ToRadio { want_config_id: nonce }` (field 3, varint) for when
@@ -90,7 +99,7 @@ export class MeshtasticProtobufService {
    *   Meshtastic Python resolves traceroute hops the same way, from
    *   `localConfig.lora.hop_limit`.
    */
-  createTracerouteMessage(destination: number, channel?: number, hopLimit: number = DEFAULT_HOP_LIMIT, packetId?: number): Uint8Array {
+  createTracerouteMessage(destination: number, channel?: number, hopLimit: number = DEFAULT_HOP_LIMIT, packetId?: number, isAutomation: boolean = false): Uint8Array {
     const root = getProtobufRoot();
     if (!root) {
       logger.error('❌ Protobuf definitions not loaded');
@@ -113,7 +122,8 @@ export class MeshtasticProtobufService {
         portnum: PortNum.TRACEROUTE_APP,
         payload: payload,
         dest: destination,
-        wantResponse: true
+        wantResponse: true,
+        ...automationBitfield(isAutomation),
       });
 
       // Create the MeshPacket
@@ -143,14 +153,19 @@ export class MeshtasticProtobufService {
   }
 
   /**
-   * Create a position request ToRadio using proper protobuf encoding
-   * This sends a position packet with wantResponse=true to request the destination node's position
+   * Create a position request ToRadio: an EMPTY Position with wantResponse=true.
+   *
+   * The request never carries our own coordinates (#6047). A request with
+   * lat/lon goes through Traffic Management position dedup on relays, which
+   * can drop it silently (no NAK), while an empty request is never deduped.
+   * The target's reply does not depend on the request's contents, and our
+   * own position still reaches the mesh through normal position broadcasts.
    */
   createPositionRequestMessage(
     destination: number,
     channel?: number,
-    position?: { latitude: number; longitude: number; altitude?: number | null },
-    hopLimit: number = DEFAULT_HOP_LIMIT
+    hopLimit: number = DEFAULT_HOP_LIMIT,
+    isAutomation: boolean = false
   ): { data: Uint8Array; packetId: number; requestId: number } {
     const root = getProtobufRoot();
     if (!root) {
@@ -163,26 +178,9 @@ export class MeshtasticProtobufService {
       const packetId = Math.floor(Math.random() * 0xffffffff);
       const requestId = Math.floor(Math.random() * 0xffffffff);
 
-      // Create Position message for position exchange
-      // According to Meshtastic protocol: send your position with wantResponse=true to exchange positions
+      // Empty Position payload: a pure request (#6047).
       const Position = root.lookupType('meshtastic.Position');
-      const positionData: any = {};
-
-      if (position) {
-        // Send actual position for position exchange
-        positionData.latitudeI = Math.round(position.latitude * 1e7);  // Convert to fixed-point
-        positionData.longitudeI = Math.round(position.longitude * 1e7); // Convert to fixed-point
-        if (position.altitude !== null && position.altitude !== undefined) {
-          positionData.altitude = Math.round(position.altitude);
-        }
-        positionData.time = Math.floor(Date.now() / 1000); // Unix timestamp
-      }
-      // If no position provided, send empty position (fallback behavior)
-
-      const positionMessage = Position.create(positionData);
-
-      // Encode the Position as payload
-      const payload = Position.encode(positionMessage).finish();
+      const payload = Position.encode(Position.create({})).finish();
 
       // For broadcast (0xFFFFFFFF), don't request response or ACK — just broadcast position
       const isBroadcast = destination === 0xFFFFFFFF;
@@ -194,7 +192,8 @@ export class MeshtasticProtobufService {
         payload: payload,
         dest: destination,
         wantResponse: !isBroadcast, // Only request position exchange for unicast
-        requestId: requestId
+        requestId: requestId,
+        ...automationBitfield(isAutomation),
       });
 
       // Create the MeshPacket with explicit ID
@@ -230,7 +229,8 @@ export class MeshtasticProtobufService {
     destination: number,
     channel?: number,
     userInfo?: { id: string; longName: string; shortName: string; hwModel?: number; role?: number; publicKey?: Uint8Array },
-    hopLimit: number = DEFAULT_HOP_LIMIT
+    hopLimit: number = DEFAULT_HOP_LIMIT,
+    isAutomation: boolean = false
   ): { data: Uint8Array; packetId: number; requestId: number } {
     const root = getProtobufRoot();
     if (!root) {
@@ -282,7 +282,8 @@ export class MeshtasticProtobufService {
         payload: payload,
         dest: destination,
         wantResponse: true, // Request nodeinfo exchange from destination
-        requestId: requestId
+        requestId: requestId,
+        ...automationBitfield(isAutomation),
       });
 
       // Create the MeshPacket with explicit ID
@@ -317,7 +318,8 @@ export class MeshtasticProtobufService {
     destination: number,
     channel?: number,
     telemetryType?: 'device' | 'environment' | 'airQuality' | 'power' | 'localStats',
-    hopLimit: number = DEFAULT_HOP_LIMIT
+    hopLimit: number = DEFAULT_HOP_LIMIT,
+    isAutomation: boolean = false
   ): { data: Uint8Array; packetId: number; requestId: number } {
     const root = getProtobufRoot();
     if (!root) {
@@ -383,7 +385,8 @@ export class MeshtasticProtobufService {
         payload: payload,
         dest: destination,
         wantResponse: true, // Request telemetry from destination
-        requestId: requestId
+        requestId: requestId,
+        ...automationBitfield(isAutomation),
       });
 
       // Create MeshPacket with explicit ID
@@ -418,7 +421,8 @@ export class MeshtasticProtobufService {
   createNeighborInfoRequestMessage(
     destination: number,
     channel?: number,
-    hopLimit: number = DEFAULT_HOP_LIMIT
+    hopLimit: number = DEFAULT_HOP_LIMIT,
+    isAutomation: boolean = false
   ): { data: Uint8Array; packetId: number; requestId: number } {
     const root = getProtobufRoot();
     if (!root) {
@@ -445,7 +449,8 @@ export class MeshtasticProtobufService {
         payload: payload,
         dest: destination,
         wantResponse: true, // Request neighbor info from destination
-        requestId: requestId
+        requestId: requestId,
+        ...automationBitfield(isAutomation),
       });
 
       // Create MeshPacket with explicit ID
@@ -475,7 +480,7 @@ export class MeshtasticProtobufService {
   /**
    * Create a text message ToRadio using proper protobuf encoding
    */
-  createTextMessage(text: string, destination?: number, channel?: number, replyId?: number, emoji?: number, pkiEncrypted?: boolean, hopLimit?: number): { data: Uint8Array; messageId: number } {
+  createTextMessage(text: string, destination?: number, channel?: number, replyId?: number, emoji?: number, pkiEncrypted?: boolean, hopLimit?: number, isAutomation: boolean = false): { data: Uint8Array; messageId: number } {
     const root = getProtobufRoot();
     if (!root) {
       logger.error('❌ Protobuf definitions not loaded');
@@ -489,7 +494,8 @@ export class MeshtasticProtobufService {
         portnum: PortNum.TEXT_MESSAGE_APP,
         payload: new TextEncoder().encode(text),
         replyId: replyId,
-        emoji: emoji
+        emoji: emoji,
+        ...automationBitfield(isAutomation),
       });
 
       // Generate a unique message ID so we can track this message
@@ -549,7 +555,7 @@ export class MeshtasticProtobufService {
    * with hop limit 0 goes out without `want_ack`: the firmware rewrites hop 0 to
    * the node default on want_ack packets from the phone API (#5121).
    */
-  createWaypointMessage(waypoint: WireWaypoint, options?: { destination?: number; channel?: number; hopLimit?: number }): { data: Uint8Array; packetId: number } {
+  createWaypointMessage(waypoint: WireWaypoint, options?: { destination?: number; channel?: number; hopLimit?: number; isAutomation?: boolean }): { data: Uint8Array; packetId: number } {
     const root = getProtobufRoot();
     if (!root) {
       logger.error('❌ Protobuf definitions not loaded');
@@ -591,6 +597,7 @@ export class MeshtasticProtobufService {
       const dataMessage = Data.create({
         portnum: PortNum.WAYPOINT_APP,
         payload,
+        ...automationBitfield(options?.isAutomation),
       });
 
       const packetId = Math.floor(Math.random() * 0xffffffff);
@@ -1240,6 +1247,8 @@ export class MeshtasticProtobufService {
       hwModel?: number;
       role?: number;
       publicKey?: string;
+      isLicensed?: boolean;
+      isUnmessagable?: boolean;
     };
     position?: {
       latitude: number;
@@ -1259,6 +1268,10 @@ export class MeshtasticProtobufService {
     viaMqtt?: boolean;
     isFavorite?: boolean;
     isIgnored?: boolean;
+    isKeyManuallyVerified?: boolean;
+    isMuted?: boolean;
+    hasXeddsaSigned?: boolean;
+    heardOnCurrentLora?: boolean;
   }): Promise<Uint8Array | null> {
     const root = getProtobufRoot();
     if (!root) {
@@ -1292,6 +1305,14 @@ export class MeshtasticProtobufService {
         hwModel: info.user.hwModel || 0,
         role: info.user.role !== undefined ? info.user.role : 0,
         publicKey: publicKeyBytes,
+        // #6575: Android 2.8.5 opens a DM to a keyless node only when the
+        // local node is licensed, and reads is_unmessagable before the role.
+        isLicensed: info.user.isLicensed === true,
+        // Optional field: leave it unset unless known, so the client can fall
+        // back to the role the way it would against the radio.
+        ...(typeof info.user.isUnmessagable === 'boolean'
+          ? { isUnmessagable: info.user.isUnmessagable }
+          : {}),
       });
 
       let position = undefined;
@@ -1331,6 +1352,10 @@ export class MeshtasticProtobufService {
         viaMqtt: info.viaMqtt,
         isFavorite: info.isFavorite,
         isIgnored: info.isIgnored,
+        isKeyManuallyVerified: info.isKeyManuallyVerified,
+        isMuted: info.isMuted,
+        hasXeddsaSigned: info.hasXeddsaSigned,
+        heardOnCurrentLora: info.heardOnCurrentLora,
       });
 
       const fromRadio = FromRadio.create({
@@ -1650,6 +1675,8 @@ export class MeshtasticProtobufService {
     emoji?: number | null;
     /** Mark the packet pki_encrypted so clients (Android) file the DM under the PKC channel, not channel 0 */
     pkiEncrypted?: boolean;
+    /** Sender set Data.bitfield is_automation (#6449); carried through so the app sees it too */
+    isAutomation?: boolean | null;
   }): Promise<Uint8Array | null> {
     const root = getProtobufRoot();
     if (!root) {
@@ -1671,6 +1698,7 @@ export class MeshtasticProtobufService {
       const dataFields: Record<string, unknown> = {
         portnum: PortNum.TEXT_MESSAGE_APP,
         payload: textBytes,
+        ...automationBitfield(message.isAutomation === true),
       };
 
       // Add replyId if present (links this message/reaction to another message)

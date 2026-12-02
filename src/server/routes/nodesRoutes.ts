@@ -19,6 +19,8 @@
  * `send-key-warning` is gated on `messages:write` (it sends a DM).
  */
 import express from 'express';
+import { requireAnonymousSendAllowed } from '../utils/anonymousSendGate.js';
+import { loadMqttConsentHiddenSet, dropRowsNamingHiddenNodes } from '../utils/mqttConsentVisibility.js';
 import databaseService from '../../services/database.js';
 import { ALL_SOURCES } from '../../db/repositories/index.js';
 import { fallbackManager } from '../meshtasticManager.js';
@@ -34,7 +36,7 @@ import {
   getSourcePairTarget,
   listPermittedSourceIds,
 } from '../utils/sourceScopedAccess.js';
-import { isMeshCoreManager, isMeshCoreMqttManager, getPrimaryMeshtasticManager } from '../sourceManagerTypes.js';
+import { isMeshCoreManager, isMeshCoreMqttManager, getPrimaryMeshtasticManager, meshCoreDisplayLocalKey } from '../sourceManagerTypes.js';
 import { loadNodeViewAccess, enhanceNodeForClient, checkNodeChannelAccess, resolveNodePositionScope, attachUptimeToNodes } from '../utils/nodeEnhancer.js';
 import { applyMeshCorePositionOverrides, loadMeshCorePositionOverrides } from '../utils/meshcorePositionOverride.js';
 import { createSignFlipResolver, applySignFlipCorrection, rowSourceId } from '../services/signFlipCorrection.js';
@@ -113,7 +115,7 @@ router.get('/nodes', optionalAuth(), async (req, res) => {
       const allNodes = await mgr.getAllNodesAsync(nodesSourceId);
       filteredNodes = access.isAdmin
         ? allNodes
-        : allNodes.filter((node) => access.canViewNode(nodesSourceId, (node as { channel?: number }).channel));
+        : allNodes.filter((node) => access.canViewNode(nodesSourceId, (node as { channel?: number }).channel, node.nodeNum));
       canViewPrivate = access.canViewPrivate(nodesSourceId);
       uptimeSources = nodesSourceId;
     } else {
@@ -125,7 +127,7 @@ router.get('/nodes', optionalAuth(), async (req, res) => {
         access.sources === 'all' ? ALL_SOURCES : access.sources,
         (row) => {
           const rowSource = rowSourceId(row);
-          if (!rowSource || !access.canViewNode(rowSource, row.channel)) return null;
+          if (!rowSource || !access.canViewNode(rowSource, row.channel, row.nodeNum)) return null;
           seen.add(rowSource);
           if (row.positionOverrideIsPrivate && !access.canViewPrivate(rowSource)) {
             return {
@@ -192,7 +194,8 @@ router.get('/nodes', optionalAuth(), async (req, res) => {
       // #5842: an enabled location override wins over the advert position.
       const mcOverrides = canViewOnMap ? await loadMeshCorePositionOverrides(mgr.sourceId) : new Map();
       const mcRows = applyMeshCorePositionOverrides(await mgr.getAllNodes(), mcOverrides, access.canViewPrivate(mgr.sourceId));
-      const mcLocalKey = mgr.getLocalNode?.()?.publicKey;
+      // The radio, or the observer an ingest source names as its own (#6532).
+      const mcLocalKey = meshCoreDisplayLocalKey(mgr);
       for (const n of mcRows) {
         const hasPosition = canViewOnMap
           && n.latitude != null && n.longitude != null && !(n.latitude === 0 && n.longitude === 0);
@@ -204,11 +207,13 @@ router.get('/nodes', optionalAuth(), async (req, res) => {
           : Math.floor(Date.now() / 1000);
         const pubKey = n.publicKey || '';
         const nodeId = `mc:${mgr.sourceId}:${pubKey.substring(0, 12)}`;
+        const isLocal = !!mcLocalKey && pubKey.toUpperCase() === mcLocalKey;
         meshcoreNodes.push(applySignFlipCorrection({
           nodeId,
           nodeNum: 0,
           sourceId: mgr.sourceId,
           isMeshCore: true,
+          ...(isLocal ? { isLocal: true } : {}),
           isIgnored: false,
           isFavorite: false,
           user: { id: nodeId, longName: n.name, shortName: (n.name || '').substring(0, 4) },
@@ -226,7 +231,7 @@ router.get('/nodes', optionalAuth(), async (req, res) => {
           // #6220: the stored hop count, not a blanket 0 — every MeshCore
           // node read as a direct neighbour. Unknown stays undefined, which
           // the dashboard map draws as "unknown". The local radio is 0.
-          hopsAway: n.publicKey === mcLocalKey ? 0 : n.pathLen,
+          hopsAway: isLocal ? 0 : n.pathLen,
           role: 0,
           // #5578: latest-advert position flag for the map's hide toggle.
           // Position data too, so it follows the same `viewOnMap` gate. An
@@ -260,7 +265,7 @@ router.get('/nodes/active', optionalAuth(), async (req, res) => {
     const allDbNodes = await databaseService.nodes.getActiveNodes(days, activeScope);
     const dbNodes = access.isAdmin
       ? allDbNodes
-      : allDbNodes.filter((node) => access.canViewNode(rowSourceId(node), node.channel));
+      : allDbNodes.filter((node) => access.canViewNode(rowSourceId(node), node.channel, node.nodeNum));
 
     const assets = await databaseService.getAssetNodesMapAsync();
 
@@ -321,6 +326,13 @@ router.get(
     try {
       const sourceId = req.query.sourceId as string;
       const report = await detectIdentityChanges(sourceId);
+      // #5156: an anonymous caller loses detections naming a consent-hidden node.
+      const hidden = await loadMqttConsentHiddenSet(req.user, [sourceId]);
+      if (hidden.active) {
+        report.detections = report.detections.filter(
+          (d) => !hidden.hides(sourceId, d.successor.nodeNum) && !hidden.hides(sourceId, d.predecessor.nodeNum),
+        );
+      }
       return ok(res, report);
     } catch (error) {
       logger.error('Error detecting node identity changes:', error);
@@ -454,7 +466,13 @@ router.get(
   async (req, res) => {
     try {
       const sourceId = req.query.sourceId as string;
-      const merges = await listNodeIdentityMerges(sourceId);
+      // #5156: an anonymous caller loses merges naming a consent-hidden node.
+      const merges = dropRowsNamingHiddenNodes(
+        await listNodeIdentityMerges(sourceId),
+        await loadMqttConsentHiddenSet(req.user, [sourceId]),
+        () => sourceId,
+        (m) => [m.fromNodeNum, m.toNodeNum],
+      );
       return ok(res, { merges });
     } catch (error) {
       return handleMergeError(res, error, 'Failed to list node identity merges');
@@ -628,9 +646,12 @@ router.get('/nodes/:nodeNum/sources', requireSourcePermission('nodes', 'read', {
       databaseService.nodes.getSourcesForNode(nodeNum),
       databaseService.sources.getAllSources(),
     ]);
-    const nodeRows = sourceIds === 'all'
+    // #5156: an anonymous caller does not learn which sources hold a node they hide.
+    const hidden = await loadMqttConsentHiddenSet(req.user, sourceIds === 'all' ? undefined : sourceIds);
+    const nodeRows = (sourceIds === 'all'
       ? allNodeRows
-      : allNodeRows.filter((r) => sourceIds.includes(r.sourceId));
+      : allNodeRows.filter((r) => sourceIds.includes(r.sourceId)))
+      .filter((r) => !hidden.hides(r.sourceId, nodeNum));
 
     const sourceNameById = new Map(sources.map((s) => [s.id, s.name] as const));
 
@@ -676,10 +697,14 @@ router.get('/nodes/:nodeNum/copy-candidates', requireSourcePermission('nodes', '
       getNodeInfoSnapshot(nodeNum, sourceId),
       listPermittedSourceIds(req.user, 'nodes', 'read'),
     ]);
-    const candidates = readable === 'all'
+    // #5156: an anonymous caller sees no copy of a node a source hides from them.
+    const hidden = await loadMqttConsentHiddenSet(req.user);
+    const candidates = (readable === 'all'
       ? allCandidates
-      : allCandidates.filter((c) => readable.includes(c.sourceId));
-    res.json({ success: true, data: { candidates, target } });
+      : allCandidates.filter((c) => readable.includes(c.sourceId)))
+      .filter((c) => !hidden.hides(c.sourceId, nodeNum));
+    const visibleTarget = hidden.hides(sourceId, nodeNum) ? null : target;
+    res.json({ success: true, data: { candidates, target: visibleTarget } });
   } catch (error) {
     logger.error('Error getting copy candidates:', error);
     fail(res, 500, 'INTERNAL_ERROR', 'Failed to retrieve copy candidates');
@@ -1164,7 +1189,10 @@ router.get('/auto-favorite/status', requireSourcePermission('nodes', 'read', { w
     // Read the per-source tracking list (manager writes via setSourceSetting on
     // the same key — global getSetting would return stale/empty data here).
     const autoFavoriteNodesJson = await databaseService.settings.getSettingForSource(afManager.sourceId, 'autoFavoriteNodes') || '[]';
-    const autoFavoriteNodeNums: number[] = JSON.parse(autoFavoriteNodesJson);
+    // #5156: an anonymous caller loses consent-hidden nodes from the list.
+    const afHidden = await loadMqttConsentHiddenSet(req.user, [afManager.sourceId]);
+    const autoFavoriteNodeNums: number[] = (JSON.parse(autoFavoriteNodesJson) as number[])
+      .filter((n) => !afHidden.hides(afManager.sourceId, n));
 
     // Get node details for each auto-favorited node (scoped to this source)
     const autoFavoriteNodes = (await Promise.all(autoFavoriteNodeNums
@@ -1840,7 +1868,7 @@ router.post('/nodes/:nodeNum/scan-remote-admin', requireSourcePermission('settin
 // Send key security warning DM to a specific node
 // Transmits a DM. `messages:write` is checked on the source whose radio sends
 // it: the named one, else the primary.
-router.post('/nodes/:nodeId/send-key-warning', requireSourcePermission('messages', 'write', { whenOmitted: 'primary', device: 'meshtastic', what: 'message sends' }), async (req, res) => {
+router.post('/nodes/:nodeId/send-key-warning', requireSourcePermission('messages', 'write', { whenOmitted: 'primary', device: 'meshtastic', what: 'message sends' }), requireAnonymousSendAllowed(), async (req, res) => {
   try {
     const { nodeId } = req.params;
 

@@ -12,12 +12,13 @@ import { useTranslation, Trans } from 'react-i18next';
 import { DeviceInfo, Channel } from '../types/device';
 import { MeshMessage } from '../types/message';
 import { ResourceType } from '../types/permission';
-import { MuteMenu } from './notifications/MuteMenu';
+import { MuteMenu, MutedName } from './notifications/MuteMenu';
 import { MarkAllReadButton } from './messages/MarkAllReadButton';
 import { DmFilterSelect } from './messages/DmFilterSelect';
 import { useStickyDmNodes } from '../hooks/useStickyDmNodes';
 import { NodeStatChips } from './nodes/NodeStatChips';
 import { compareDmListEntries, matchesDmListSearch, passesDmFilter } from '../utils/dmListFilter';
+import { isImageMessageText, previewMessageText } from '../utils/imageMessage';
 import { formatMessagePreview } from '../utils/messagePreview';
 import { TimeFormat, DateFormat, useNotificationMuteSettings } from '../contexts/SettingsContext';
 import {
@@ -43,7 +44,7 @@ import { isDeviceDbWarningMitigatable } from '../utils/deviceDbWarning';
 import { calculateDistance, formatDistance, getDistanceToNode } from '../utils/distance';
 import { mentionCandidatesFromNodes } from '../utils/mentionCandidates';
 import { getMessageContentMatchNodeIds } from '../utils/messageContentFilter';
-import { isNodeComplete, isInfrastructureNode, hasValidPosition, parseNodeId, formatSenderLabel } from '../utils/nodeHelpers';
+import { isNodeComplete, isInfrastructureNode, hasValidPosition, parseNodeId, formatSenderLabel, getUserDisplayName } from '../utils/nodeHelpers';
 import { getEffectiveHops } from '../utils/nodeHops';
 import { scrollInputIntoView } from '../utils/scrollInputIntoView';
 import { useMapContext } from '../contexts/MapContext';
@@ -86,6 +87,11 @@ import {
 } from './messages/messageRowSupport';
 import type { TranslatedMessageState } from './translation/TranslatedMessage';
 import { useScrollToFocusedMessage } from '../hooks/useScrollToFocusedMessage';
+import { PublicInstanceNotice } from './PublicInstanceNotice';
+import { HiddenMessageText } from './messages/HiddenMessageText';
+import { isPublicHiddenText } from '../utils/publicInstanceMode';
+import { MESHTASTIC_MAX_TEXT_BYTES } from '../utils/messageSplitLimits';
+import { PortNum } from '../server/constants/meshtastic.js';
 
 /** The latest handlers behind the stable row callbacks (see `rowActions`). */
 interface RowLatest {
@@ -746,7 +752,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
           (msg.from === nodeId || msg.to === nodeId) &&
           msg.to !== '!ffffffff' &&
           msg.channel === -1 &&
-          msg.portnum === 1
+          msg.portnum === PortNum.TEXT_MESSAGE_APP
       );
     },
     [messages]
@@ -994,7 +1000,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
     () =>
       selectedDMNode
         ? [...getDMMessages(selectedDMNode)]
-            .filter((m) => !!m.text)
+            .filter((m) => !!m.text && !isImageMessageText(m.text))
             .sort((a, b) => getMessageSortTime(a) - getMessageSortTime(b))
             .map((m) => m.id)
         : [],
@@ -1120,7 +1126,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
       return matchesDmListSearch(node, messagesNodeFilter, messageContentMatchNodeIds);
     })
     .map(node => {
-      const displayName = node.user?.longName || `Node ${node.nodeNum}`;
+      const displayName = getUserDisplayName(node.user, node.nodeNum);
       const shortName = node.user?.shortName || '-';
       const snr = node.snr != null ? ` ${node.snr.toFixed(1)}dB` : '';
       const battery =
@@ -1205,6 +1211,8 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
     <div className="nodes-split-view messages-split-view">
       {/* Left Sidebar - Node List */}
       <div className={`nodes-sidebar messages-sidebar ${isMessagesNodeListCollapsed ? 'collapsed' : ''}`}>
+        {/* Own full-width row: inside the header it squeezed the buttons into a column. */}
+        {!isMessagesNodeListCollapsed && <PublicInstanceNotice />}
         <div className="sidebar-header">
           <button
             className="collapse-nodes-btn"
@@ -1284,7 +1292,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
                         <div className="node-name">
                           {node.isFavorite && <span className="favorite-indicator"><UiIcon name="favorite" size={15} /></span>}
                           <div className="node-name-text">
-                            <div className="node-longname">{node.user?.longName || t('messages.node_fallback', { nodeNum: node.nodeNum })}</div>
+                            <div className="node-longname"><MutedName muted={!!node.user?.id && isDMMuted(node.user.id)}>{node.user?.longName || node.user?.shortName || t('messages.node_fallback', { nodeNum: node.nodeNum })}</MutedName></div>
                           </div>
                         </div>
                         <div className="node-actions">
@@ -1365,7 +1373,9 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
                               minWidth: 0,
                             }}
                           >
-                            {node.lastMessageText || t('messages.no_messages_preview')}
+                            {isPublicHiddenText(node.lastMessageText)
+                              ? <HiddenMessageText />
+                              : node.lastMessageText || t('messages.no_messages_preview')}
                           </div>
 
                           <div
@@ -2034,7 +2044,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
                   <div className="reply-indicator">
                     <div className="reply-indicator-content">
                       <div className="reply-indicator-label">{t('messages.replying_to', { name: getNodeName(replyingTo.from) })}</div>
-                      <div className="reply-indicator-text">{replyingTo.text}</div>
+                      <div className="reply-indicator-text">{previewMessageText(replyingTo.text, t('messages.image_message', 'Image'))}</div>
                     </div>
                     <button className="reply-indicator-close" onClick={() => setReplyingTo(null)} title={t('messages.cancel_reply_title')} aria-label={t('messages.cancel_reply_title')}>
                       ×
@@ -2045,6 +2055,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
                   <div className="message-input-container">
                     <MessageComposeInput
                       listId="dm-mention-list"
+                      imageByteLimit={MESHTASTIC_MAX_TEXT_BYTES}
                       textareaRef={dmMessageInputRef}
                       inputRef={attachDmInput}
                       mentionCandidates={mentionCandidates}
@@ -2633,6 +2644,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
                 dateFormat={dateFormat}
                 sourceId={sourceId}
                 canEditNotes={hasPermission('nodes', 'write')}
+                canEditBatteryChemistry={hasPermission('settings', 'write', { anySource: true })}
                 assetTracking={{ canEdit: hasPermission('settings', 'write', { anySource: true }) }}
                 canOpenRemoteAdmin={canOpenRemoteAdmin}
                 onSaveNotes={async (notes) => {
@@ -2682,7 +2694,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
                                 {t('messages.shared_key_with')}
                                 {sharedNodeNums.map((nodeNum, idx) => {
                                   const sharedNode = nodes.find(n => n.nodeNum === nodeNum);
-                                  const displayName = sharedNode?.user?.longName || t('messages.node_fallback', { nodeNum });
+                                  const displayName = sharedNode?.user?.longName || sharedNode?.user?.shortName || t('messages.node_fallback', { nodeNum });
                                   const shortName = sharedNode?.user?.shortName || '?';
                                   return (
                                     <span key={nodeNum}>

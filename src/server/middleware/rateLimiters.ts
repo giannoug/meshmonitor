@@ -150,13 +150,35 @@ export const messageLimiter = rateLimit({
   handler: (req, res) => {
     const ip = req.ip || 'unknown';
     logger.warn(`🚫 Rate limit exceeded for MESSAGES - IP: ${ip}`);
+    const resetHeader = res.getHeader('RateLimit-Reset');
+    const retryAfterSeconds = typeof resetHeader === 'string' || typeof resetHeader === 'number'
+      ? Number(resetHeader) || 60
+      : 60;
+    res.setHeader('Retry-After', retryAfterSeconds);
     res.status(429).json({
       error: 'Too many messages sent, please slow down',
-      retryAfter: '1 minute'
+      code: 'RATE_LIMITED',
+      retryAfter: '1 minute',
+      retryAfterSeconds
     });
   },
   ...rateLimitConfig,
   ...(env.rateLimitMessages === 0 ? { skip: () => true } : {}),
+});
+
+// Rate limiting for the MCP server (/mcp, ENABLE_MCP_SERVER)
+// Its own limiter rather than apiLimiter, which is tuned for browser bursts.
+// Configurable via RATE_LIMIT_MCP. Default: 120 requests per minute in production.
+export const mcpLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000,
+  max: env.rateLimitMcp,
+  handler: (req, res) => {
+    logger.warn(`🚫 Rate limit exceeded for MCP - IP: ${req.ip || 'unknown'}`);
+    res.setHeader('Retry-After', 60);
+    res.status(429).json({ error: 'Too many MCP requests, please slow down', code: 'RATE_LIMITED', retryAfterSeconds: 60 });
+  },
+  ...rateLimitConfig,
+  ...(env.rateLimitMcp === 0 ? { skip: () => true } : {}),
 });
 
 // Rate limiting for MeshCore device operations (connect, disconnect, config changes)

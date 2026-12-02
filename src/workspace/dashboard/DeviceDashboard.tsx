@@ -46,7 +46,6 @@ import { sourcePollQueryKey } from '../../hooks/pollQueryKey';
 import { useCachedQueryData } from './useCachedQueryData';
 import { meshcoreTileNodes } from './meshcoreTileNodes';
 import { FiltersButton, FiltersSheet } from './BoardFilters';
-import { useSolarEstimatesLatest } from '../../hooks/useTelemetry';
 import { appBasename } from '../../init';
 import ToolHead from '../meshcore/ToolHead';
 import RowMenu from '../patterns/RowMenu';
@@ -149,7 +148,6 @@ function Board({ sourceId, deviceName, dataSource, currentNodeId, contained, isP
   const { handleDataLoaded, forgetChart, globalTimeRange, globalMinTime } = useGlobalTimeRange();
   // Today's filters over the starred charts (Ruling 8.1 HV); the board's own order replaces sort.
   const filters = useDashboardFilters({ favorites, nodes, customOrder: [], favoriteTelemetryStorageDays, defaultSortOption: 'custom', dataSource });
-  const { data: solarEstimates } = useSolarEstimatesLatest({ baseUrl: appBasename, limit: 500, enabled: true });
 
   const canEdit = hasPermission('dashboard', 'write', { sourceId });
   // Board edits are saved to the user's account: a guest has none.
@@ -392,7 +390,6 @@ function Board({ sourceId, deviceName, dataSource, currentNodeId, contained, isP
     globalTimeRange,
     globalMinTime,
     onDataLoaded: handleDataLoaded,
-    solarEstimates: solarEstimates ?? new Map(),
     solarMonitoringEnabled,
     showSolar: (f) => getSolarVisibility(f.nodeId, f.telemetryType),
     onToggleSolar: handleToggleSolar,

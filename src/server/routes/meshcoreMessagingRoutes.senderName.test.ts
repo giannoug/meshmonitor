@@ -36,6 +36,7 @@ describe('meshcore internal send + sender-name policy (#6282)', () => {
     canTransmit: () => !receiveOnly.value,
     getLocalNode: () => ({ name: 'Bob' }),
     sendMessage: vi.fn(async () => true),
+    sendRoomPost: vi.fn(async () => true),
     sendChannelMessageAs: vi.fn(async () => ({ ok: true, message: { id: 'raw-1', scopeName: null } })),
   });
 
@@ -58,6 +59,50 @@ describe('meshcore internal send + sender-name policy (#6282)', () => {
 
   const enable = (sourceId: string, names = ['Alerts Bot']) =>
     databaseService.settings.setSourceSetting(sourceId, POLICY_KEY, JSON.stringify({ enabled: true, allowedNames: names }));
+
+  describe('send audit (#3045)', () => {
+    const rows = (action: string) => audit.mock.calls.filter((c) => c[1] === action);
+
+    it('a plain channel send writes one meshcore_message_sent row without the text', async () => {
+      const agent = await h.loginAs(h.admin);
+      const res = await agent.post(send(h.sourceA)).send({ text: 'secret words', channelIdx: 2 });
+      expect(res.status).toBe(200);
+      expect(rows('meshcore_message_sent')).toHaveLength(1);
+      expect(JSON.parse(rows('meshcore_message_sent')[0][3] as string)).toMatchObject({
+        sourceId: h.sourceA, kind: 'channel', channelIdx: 2, via: 'api',
+      });
+      expect(audit.mock.calls.some((c) => String(c[3]).includes('secret words'))).toBe(false);
+    });
+
+    it('a sent-as send writes meshcore_message_sent_as and no meshcore_message_sent', async () => {
+      await enable(h.sourceA);
+      const agent = await h.loginAs(h.admin);
+      const res = await agent.post(send(h.sourceA)).send({ text: 'hi', channelIdx: 1, senderName: 'Alerts Bot' });
+      expect(res.status).toBe(200);
+      expect(rows('meshcore_message_sent_as')).toHaveLength(1);
+      expect(rows('meshcore_message_sent')).toHaveLength(0);
+    });
+
+    it('a failed send writes no row', async () => {
+      stubs.get(h.sourceA).sendMessage.mockResolvedValueOnce(false);
+      const agent = await h.loginAs(h.admin);
+      const res = await agent.post(send(h.sourceA)).send({ text: 'hi', channelIdx: 2 });
+      expect(res.status).toBe(400);
+      expect(rows('meshcore_message_sent')).toHaveLength(0);
+    });
+
+    it('rooms/post writes meshcore_room_post_sent without the text', async () => {
+      const agent = await h.loginAs(h.admin);
+      const key = 'ab'.repeat(32);
+      const res = await agent.post(`/sources/${h.sourceA}/meshcore/rooms/post`).send({ roomPublicKey: key, text: 'room words' });
+      expect(res.status).toBe(200);
+      expect(rows('meshcore_room_post_sent')).toHaveLength(1);
+      expect(JSON.parse(rows('meshcore_room_post_sent')[0][3] as string)).toMatchObject({
+        sourceId: h.sourceA, roomPublicKey: key, via: 'api',
+      });
+      expect(audit.mock.calls.some((c) => String(c[3]).includes('room words'))).toBe(false);
+    });
+  });
 
   describe('send with senderName', () => {
     it('default off: 403 SENDER_NAME_DISABLED, nothing sent', async () => {
@@ -155,6 +200,65 @@ describe('meshcore internal send + sender-name policy (#6282)', () => {
       expect((await agent.post(send(h.sourceA)).send({ text: 'hi', channelIdx: 1 })).status).toBe(200);
       expect(stubs.get(h.sourceA).sendMessage).toHaveBeenCalledTimes(2);
       expect(stubs.get(h.sourceA).sendChannelMessageAs).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('raw cap with a short name (#6341 P4)', () => {
+    it('accepts a text above the node-name cap when the name is shorter', async () => {
+      // Node name 'Bob' (3 bytes): normal cap 155. Name 'Al' (2 bytes) raw cap 151... use a
+      // long node name so the old pre-check would have refused.
+      stubs.get(h.sourceA).getLocalNode = () => ({ name: 'n'.repeat(30) }); // normal cap 128
+      await enable(h.sourceA, ['Al']);
+      const agent = await h.loginAs(h.admin);
+      const text = 'x'.repeat(140); // > 128, <= raw cap for 'Al' (151)
+      const res = await agent.post(send(h.sourceA)).send({ text, channelIdx: 1, senderName: 'Al' });
+      expect(res.status).toBe(200);
+      expect(stubs.get(h.sourceA).sendChannelMessageAs).toHaveBeenCalledWith(text, 1, 'Al', undefined);
+    });
+
+    it('a name equal to the node name is still held to the node-name cap', async () => {
+      stubs.get(h.sourceA).getLocalNode = () => ({ name: 'n'.repeat(30) });
+      const agent = await h.loginAs(h.admin);
+      const res = await agent.post(send(h.sourceA)).send({ text: 'x'.repeat(140), channelIdx: 1, senderName: 'n'.repeat(30) });
+      expect(res.status).toBe(400);
+      expect(stubs.get(h.sourceA).sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('usable sender names (#6341 P4)', () => {
+    const url = (sourceId: string) => `/sources/${sourceId}/meshcore/sender-names`;
+
+    it('403 without messages:write or automation:write', async () => {
+      await enable(h.sourceA);
+      const agent = await h.loginAs(h.limited);
+      const res = await agent.get(url(h.sourceA));
+      expect(res.status).toBe(403);
+    });
+
+    it('returns an empty list when disabled', async () => {
+      await databaseService.settings.setSourceSetting(h.sourceA, POLICY_KEY, JSON.stringify({ enabled: false, allowedNames: ['Alerts Bot'] }));
+      const agent = await h.loginAs(h.admin);
+      const res = await agent.get(url(h.sourceA));
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ success: true, data: { enabled: false, allowedNames: [], firmwareSupported: false } });
+    });
+
+    it('passes on messages:write and on automation:write, scoped to the source', async () => {
+      await enable(h.sourceA);
+      stubs.get(h.sourceA).getLocalNode = () => ({ name: 'Bob', firmwareVer: 13 });
+      await h.grant(h.limited.id, 'automation', 'write', h.sourceA);
+      const agent = await h.loginAs(h.limited);
+      const ok = await agent.get(url(h.sourceA));
+      expect(ok.status).toBe(200);
+      expect(ok.body.data).toEqual({ enabled: true, allowedNames: ['Alerts Bot'], firmwareSupported: true });
+      expect((await agent.get(url(h.sourceB))).status).toBe(403);
+    });
+
+    it('passes on messages:write', async () => {
+      await enable(h.sourceA);
+      await h.grant(h.limited.id, 'messages', 'write', h.sourceA);
+      const agent = await h.loginAs(h.limited);
+      expect((await agent.get(url(h.sourceA))).status).toBe(200);
     });
   });
 

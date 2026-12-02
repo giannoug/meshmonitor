@@ -306,6 +306,12 @@ function solarPattern(offset: number, rise: number, fall: number, charge: number
   };
 }
 
+/** Hourly Open-Meteo sunlight (W/m²) at a node's cell (#6523). */
+const solarSunlight = Array.from({ length: 72 }, (_, i) => ({
+  timestamp: TODAY - 3 * DAY_MS + i * HOUR_MS,
+  wattsPerM2: i % 24 >= 7 && i % 24 <= 17 ? 40 - Math.abs((i % 24) - 12) * 6 : 0,
+}));
+
 export const solarNodes: SolarNodesAnalysis = {
   lookback_days: 7,
   total_nodes_analyzed: 24,
@@ -316,18 +322,16 @@ export const solarNodes: SolarNodesAnalysis = {
       recent_patterns: [solarPattern(-1, 18, -11, 6.4, 1.2), solarPattern(-2, 21, -12, 6.6, 1.3), solarPattern(-3, 9, -13, 4.1, 1.4)],
       metric_type: 'batteryLevel', metrics_detected: ['batteryLevel'], chart_data: solarChart,
       avg_charge_rate_per_hour: 5.7, avg_discharge_rate_per_hour: 1.3, insufficient_solar: true,
+      solar_production: solarSunlight,
     },
     {
       node_num: KIF, node_name: 'Kifisia Rooftop', solar_score: 64, days_analyzed: 7, days_with_pattern: 5,
       recent_patterns: [solarPattern(-1, 14, -9, 5.1, 1.0)],
       metric_type: 'batteryLevel', metrics_detected: ['batteryLevel'], chart_data: solarChart,
       avg_charge_rate_per_hour: 5.1, avg_discharge_rate_per_hour: 1.0, insufficient_solar: false, manual_override: true,
+      solar_production: solarSunlight,
     },
   ],
-  solar_production: Array.from({ length: 72 }, (_, i) => ({
-    timestamp: TODAY - 3 * DAY_MS + i * HOUR_MS,
-    wattHours: i % 24 >= 7 && i % 24 <= 17 ? 40 - Math.abs((i % 24) - 12) * 6 : 0,
-  })),
   avg_charging_hours_per_day: 6.2,
   avg_discharge_hours_per_day: 17.8,
   analyzed_nodes: [
@@ -342,17 +346,23 @@ export const solarNodes: SolarNodesAnalysis = {
   ],
 };
 
-export const solarForecast: SolarForecastAnalysis = {
-  lookback_days: 7,
+// #6523: forecast days are per node, against the node's own cell.
+const glyfadaSimulation: SolarForecastAnalysis['solar_simulations'][number] = {
+  node_num: GLY, node_name: 'Glyfada Beach', metric_type: 'batteryLevel', current_battery: 72, min_simulated_battery: 31, simulation: [],
   historical_days_analyzed: 7,
-  avg_historical_daily_wh: 44,
-  low_output_warning: true,
+  avg_historical_daily_wh_m2: 44,
   forecast_days: [
     [0, 41], [1, 38], [2, 17], [3, 33], [4, 40],
-  ].map(([offset, wh]) => ({ date: dayIso(offset), forecast_wh: wh, avg_historical_wh: 44, pct_of_average: (wh / 44) * 100, is_low: wh / 44 < 0.5 })),
+  ].map(([offset, wh]) => ({ date: dayIso(offset), forecast_wh_m2: wh, avg_historical_wh_m2: 44, pct_of_average: (wh / 44) * 100, is_low: wh / 44 < 0.5 })),
+};
+
+export const solarForecast: SolarForecastAnalysis = {
+  lookback_days: 7,
+  low_output_warning: true,
+  nodes_without_forecast: 0,
   nodes_at_risk_count: 1,
-  nodes_at_risk: [{ node_num: GLY, node_name: 'Glyfada Beach', metric_type: 'batteryLevel', current_battery: 72, min_simulated_battery: 31, simulation: [] }],
-  solar_simulations: [{ node_num: GLY, node_name: 'Glyfada Beach', metric_type: 'batteryLevel', current_battery: 72, min_simulated_battery: 31, simulation: [] }],
+  nodes_at_risk: [glyfadaSimulation],
+  solar_simulations: [glyfadaSimulation],
 };
 
 // ---------------------------------------------------------------------------

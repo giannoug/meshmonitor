@@ -67,7 +67,18 @@ function realDeps(): NewNodeAlertGateDeps {
     now: () => Date.now(),
     getSourceSetting: (sourceId, key) => databaseService.settings.getSettingForSource(sourceId, key),
     setSourceSetting: (sourceId, key, value) => databaseService.settings.setSourceSetting(sourceId, key, value),
-    getEarliestNodeCreatedAt: (sourceId) => databaseService.meshcore.getEarliestNodeCreatedAt(sourceId),
+    // A source writes to `meshcore_nodes` (MeshCore), `nodes` (Meshtastic MQTT) or
+    // `reticulum_destinations` (Reticulum); take the oldest so an existing feed
+    // source arms at once on upgrade.
+    getEarliestNodeCreatedAt: async (sourceId) => {
+      const all = await Promise.all([
+        databaseService.meshcore.getEarliestNodeCreatedAt(sourceId),
+        databaseService.nodes.getEarliestNodeCreatedAt(sourceId),
+        databaseService.reticulum.getEarliestDestinationCreatedAt(sourceId),
+      ]);
+      const found = all.filter((v): v is number => v !== null);
+      return found.length ? Math.min(...found) : null;
+    },
   };
 }
 

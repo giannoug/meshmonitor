@@ -22,11 +22,16 @@ import { PositionOverrideModal } from '../PositionOverrideModal';
 import styles from './MeshCoreContactDetailPanel.module.css';
 import api from '../../services/api';
 import '../NodeDetailsBlock.css';
+import { BatteryChemistrySelect } from '../nodes/BatteryChemistrySelect';
+import { useBatteryEstimate } from '../../hooks/useBatteryChemistry';
 import { UiIcon } from '../icons';
 import { shouldDiscardPosition } from '../../utils/nullIsland';
 import { getDiscardInvalidPositions } from '../../utils/positionDisplayConfig';
 import { isHiddenByPositionlessAdvert, readHidePositionlessAdverts } from '../../utils/meshcoreAdvertPosition';
 import { ShowCoverageLink } from '../Analysis/ShowCoverageLink';
+import { MeshCoreSuggestedPathCard } from './MeshCoreSuggestedPathCard';
+import type { PathSuggestion, PathEvaluation } from '../../server/services/meshcorePathSuggester.js';
+import { DirectRfSection } from '../DirectRfSection';
 import { SignFlipNotice } from '../SignFlipNotice';
 import { MeshCoreNeighboursFetchProgress } from './MeshCoreNeighboursFetchProgress';
 import { MeshCoreTracePathMap } from './MeshCoreTracePathMap';
@@ -68,6 +73,8 @@ interface MeshCoreContactDetailPanelProps {
    *  via CMD_ADD_UPDATE_CONTACT. `outPath` is a comma-separated hex chain
    *  ("a3,7f,02"). Unset hides the Define Path… button. */
   onSetOutPath?: (publicKey: string, outPath: string, hashBytes?: 1 | 2 | 3) => Promise<boolean>;
+  /** Suggest a DM path from stored evidence (#6634). Unset hides Suggest Path. */
+  onSuggestPath?: (publicKey: string) => Promise<PathSuggestion | null>;
   /** Known contacts used to build a path by repeater name (the picker maps a
    *  repeater to its first-public-key-byte hop). Typically the full contact
    *  list; the panel filters to repeaters/room servers internally. */
@@ -176,6 +183,8 @@ interface MeshCoreContactDetailPanelProps {
   /** `traceroute:write` on this source: may clear trace SNR history (#5970).
    *  Unlike `canTraceroute` it does not need a connected radio. */
   canClearTraceSnr?: boolean;
+  /** Global `settings:write`: may change the node's battery chemistry (#6600). */
+  canEditBatteryChemistry?: boolean;
 }
 
 /** ContactInfo.flags bit: this contact may run CLI commands on us (#5867). */
@@ -214,6 +223,7 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
   onResetPath,
   onShareContact,
   onSetOutPath,
+  onSuggestPath,
   repeaters,
   selfPublicKey,
   onTracePath,
@@ -236,8 +246,13 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
   onSetRemoteCli,
   canWriteConfig = false,
   canClearTraceSnr = false,
+  canEditBatteryChemistry = false,
 }) => {
   const { t } = useTranslation();
+  // #6600: MeshCore reports battery as voltage only; estimate a percent.
+  const batteryEstimate = useBatteryEstimate();
+  const batteryVolts = typeof contact?.batteryMv === 'number' && contact.batteryMv > 0 ? contact.batteryMv / 1000 : null;
+  const estimatedBattery = batteryEstimate(publicKey, batteryVolts);
   // Bumped when the trace SNR card clears the history, so the charts reload.
   const [traceSnrReloadKey, setTraceSnrReloadKey] = useState(0);
   const [remoteCliBusy, setRemoteCliBusy] = useState(false);
@@ -359,6 +374,9 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
   const [customByte, setCustomByte] = useState('');
   const [editorSaving, setEditorSaving] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
+  // Suggested path (#6634): null = card closed.
+  const [suggest, setSuggest] = useState<{ loading: boolean; data: PathSuggestion | null; error: string | null } | null>(null);
+  const [suggestApplying, setSuggestApplying] = useState(false);
 
   useEffect(() => {
     localStorage.setItem(COLLAPSED_KEY, isCollapsed.toString());
@@ -378,6 +396,8 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
     setEditorOpen(false);
     setEditorError(null);
     setEditorSaving(false);
+    setSuggest(null);
+    setSuggestApplying(false);
     setTracing(false);
     setTraceResult(null);
     setTraceError(null);
@@ -726,6 +746,39 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
     }
   };
 
+  const handleSuggestPath = async () => {
+    if (!onSuggestPath) return;
+    const isCurrent = beginContactAction();
+    setSuggest({ loading: true, data: null, error: null });
+    const data = await onSuggestPath(publicKey);
+    if (!isCurrent()) return;
+    setSuggest(data
+      ? { loading: false, data, error: null }
+      : { loading: false, data: null, error: t('meshcore.suggested_path.failed', 'Could not load a suggestion.') });
+  };
+
+  const applySuggestedPath = async (ev: PathEvaluation) => {
+    if (!onSetOutPath || suggestApplying) return;
+    const isCurrent = beginContactAction();
+    setSuggestApplying(true);
+    try {
+      const ok = await onSetOutPath(publicKey, ev.outPath, ev.hashBytes as 1 | 2 | 3);
+      if (!isCurrent()) return;
+      if (ok) setSuggest(null);
+      else setSuggest((prev) => prev && { ...prev, error: t('meshcore.contact_details.edit_path_save_failed', 'Save failed.') });
+    } finally {
+      if (isCurrent()) setSuggestApplying(false);
+    }
+  };
+
+  const editSuggestedPath = (ev: PathEvaluation) => {
+    setEditorHops(ev.hops.map((h) => h.token));
+    setEditorHashBytes(ev.hashBytes as 1 | 2 | 3);
+    setCustomByte('');
+    setEditorError(null);
+    setEditorOpen(true);
+  };
+
   const handleShareContact = async () => {
     if (!onShareContact || sharing) return;
     const confirmMessage = t(
@@ -1013,6 +1066,17 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
                     {t('meshcore.contact_details.edit_path_button', 'Define Path…')}
                   </button>
                 )}
+                {canShowEditButton && onSuggestPath && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleSuggestPath}
+                    disabled={suggest?.loading}
+                    title={t('meshcore.suggested_path.button_hint', 'Find a short, reliable path from the routes MeshMonitor has heard. Sends nothing.')}
+                  >
+                    {t('meshcore.suggested_path.button', 'Suggest Path')}
+                  </button>
+                )}
                 {canShowTraceButton && (
                   <button
                     type="button"
@@ -1158,6 +1222,20 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
                 )}
               </div>
             </div>
+          )}
+
+          {/* Suggested path (#6634) */}
+          {suggest && (
+            <MeshCoreSuggestedPathCard
+              contactName={name}
+              data={suggest.data}
+              loading={suggest.loading}
+              error={suggest.error}
+              applying={suggestApplying}
+              onApply={applySuggestedPath}
+              onEdit={editSuggestedPath}
+              onClose={() => setSuggest(null)}
+            />
           )}
 
           {/* Zero-hop ping result (#4393). A reply proves a direct RF link;
@@ -1352,6 +1430,20 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
               </div>
             </div>
           )}
+
+          {/* Battery (#6600): voltage plus a chemistry-based estimate */}
+          {batteryVolts != null && (
+            <div className="node-detail-card" data-testid="meshcore-battery">
+              <div className="node-detail-label">{t('node_details.battery', 'Battery')}</div>
+              <div className="node-detail-value">
+                {estimatedBattery != null && (
+                  <span title={t('nodes.battery_estimated', 'Estimated from voltage and battery chemistry')}>~{estimatedBattery}% </span>
+                )}
+                <span className="node-detail-secondary">({batteryVolts.toFixed(2)}V)</span>
+              </div>
+            </div>
+          )}
+          <BatteryChemistrySelect nodeId={publicKey} canEdit={canEditBatteryChemistry} />
 
           {/* Last Seen */}
           {typeof lastSeen === 'number' && (
@@ -1680,6 +1772,10 @@ export const MeshCoreContactDetailPanel: React.FC<MeshCoreContactDetailPanelProp
       {/* #5765: the same data as full-size charts, one per link direction. */}
       <MeshCoreTraceSnrCharts sourceId={sourceId} publicKey={publicKey} contacts={repeaters} localPublicKey={selfPublicKey}
         reloadKey={traceSnrReloadKey} />
+
+      {/* Direct RF (#6210): signed zero-hop adverts this companion heard.
+          Renders nothing without a source or on an error. Sends nothing. */}
+      <DirectRfSection sourceId={sourceId} nodeKey={publicKey} timeFormat={timeFormat} dateFormat={dateFormat} />
 
       {/* Link history (#6262): the shared Meshtastic graph components, fed by the
           MeshCore read-side adapter in the same telemetry endpoints. */}

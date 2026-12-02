@@ -15,13 +15,13 @@ import databaseService from '../../services/database.js';
 import { logger } from '../../utils/logger.js';
 import { meshcoreReceiptTimeMs } from '../../utils/meshcoreMessageTime.js';
 import { meshcoreMessageFilter } from '../services/meshcoreMessageFilter.js';
-import { requireAuth, optionalAuth, requirePermission } from '../auth/authMiddleware.js';
+import { requireAuth, optionalAuth, requirePermission, hasPermission } from '../auth/authMiddleware.js';
 import { meshcoreDeviceLimiter, messageLimiter } from '../middleware/rateLimiters.js';
 import { getMeshCoreCredentialStore } from '../services/meshcoreCredentialStore.js';
 import { failContactNotOnDevice, managerFor, VALIDATION, isValidPublicKey, isValidMessage, auditMeshcoreEvent,
   requireMeshcoreChannelAccess, canAccessMeshcoreChannel, requireMeshcoreTx, failIfTxDisabled,
   startTrackedLogin, respondLoginCancelled } from './meshcoreRouteShared.js';
-import type { MeshCoreLoginRetryOutcome } from '../meshcoreManager.js';
+import { ROOM_CLEAR_COOLDOWN_MS, type MeshCoreLoginRetryOutcome } from '../meshcoreManager.js';
 import { meshcoreMessageByteCap, meshcoreChannelTextCap } from '../constants/meshcoreMessageLimits.js';
 import { extendRequestTimeout } from '../middleware/requestTimeout.js';
 import { ok, fail } from '../utils/apiResponse.js';
@@ -30,6 +30,8 @@ import type { MeshCoreKeyAccessFilter } from '../../db/repositories/index.js';
 import { isMeshCoreResendError, MESHCORE_RESEND_ERROR_STATUS } from '../errors/meshcoreResendError.js';
 import { isMeshCoreSenderNameError, MESHCORE_SENDER_NAME_ERROR_STATUS } from '../errors/meshcoreSenderNameError.js';
 import { decideSenderName } from '../utils/meshcoreSenderNameRequest.js';
+import { readSenderNamePolicy } from '../utils/meshcoreSenderNamePolicy.js';
+import { MIN_RAW_PACKET_FW_VER } from '../meshcoreNativeBackend.js';
 import { isMeshCoreReactionError, MESHCORE_REACTION_ERROR_STATUS } from '../errors/meshcoreReactionError.js';
 
 // Room-server login retries over RF can legitimately run past the 30s
@@ -436,6 +438,36 @@ router.delete('/messages/:messageId', requireAuth(), requirePermission('messages
 });
 
 /**
+ * GET /api/sources/:id/meshcore/sender-names (#6341 P4)
+ * The sender names a sender may pick: `{ enabled, allowedNames, firmwareSupported }`.
+ * Passes on `messages:write`, `automation:write` or `configuration:read` for the
+ * source, so composers and automation editors can fill a picker without the
+ * config grant. Disabled returns an empty list, so the list stays hidden.
+ */
+router.get('/sender-names', requireAuth(), async (req: Request, res: Response) => {
+  try {
+    const sourceId = req.params.id;
+    const user = req.user;
+    const allowed = !!user && (
+      await hasPermission(user, 'messages', 'write', sourceId) ||
+      await hasPermission(user, 'automation', 'write', sourceId) ||
+      await hasPermission(user, 'configuration', 'read', sourceId)
+    );
+    if (!allowed) return fail(res, 403, 'FORBIDDEN', 'Insufficient permissions');
+    const policy = await readSenderNamePolicy(sourceId);
+    const ver = managerFor(req, res).getLocalNode()?.firmwareVer;
+    return ok(res, {
+      enabled: policy.enabled,
+      allowedNames: policy.enabled ? policy.allowedNames : [],
+      firmwareSupported: typeof ver === 'number' && ver >= MIN_RAW_PACKET_FW_VER,
+    });
+  } catch (error) {
+    logger.error('[API] Error reading usable sender names:', error);
+    return fail(res, 500, 'INTERNAL_ERROR', 'Failed to read setting');
+  }
+});
+
+/**
  * POST /api/meshcore/messages/send
  * Send a message
  * Requires authentication - sends data over mesh network
@@ -449,10 +481,16 @@ router.post('/messages/send', messageLimiter, requireAuth(), requirePermission('
     // use text room. Unknown name falls back to the worst case.
     const isDm = toPublicKey !== undefined && toPublicKey !== null && toPublicKey !== '';
     // With a senderName the byte cap is checked below against the raw cap.
-    const msgMaxBytes = meshcoreMessageByteCap({
+    const localCap = meshcoreMessageByteCap({
       isDm,
       nodeName: isDm ? undefined : managerFor(req, res).getLocalNode()?.name,
     });
+    // A channel send with a senderName string skips the node-name cap here: a
+    // name much shorter than the node's has a different cap, checked against
+    // the raw cap below (#6341 P4). A name that turns out to mean "no override"
+    // is held to the node-name cap after the decision.
+    const nameGivesOwnCap = !isDm && typeof senderName === 'string';
+    const msgMaxBytes = nameGivesOwnCap ? meshcoreMessageByteCap({ isDm: true }) : localCap;
 
     // Validate message text using the context-appropriate byte limit.
     const textValidation = isValidMessage(text, msgMaxBytes);
@@ -521,6 +559,9 @@ router.post('/messages/send', messageLimiter, requireAuth(), requirePermission('
       }
       return fail(res, nameDecision.status, nameDecision.code, nameDecision.message);
     }
+    if (nameDecision.kind === 'none' && nameGivesOwnCap && Buffer.byteLength(text, 'utf8') > localCap) {
+      return res.status(400).json({ success: false, error: `Message exceeds maximum size of ${localCap} bytes` });
+    }
     if (nameDecision.kind === 'override') {
       const rawCap = meshcoreChannelTextCap(nameDecision.name, { raw: true });
       if (Buffer.byteLength(text, 'utf8') > rawCap) {
@@ -551,6 +592,15 @@ router.post('/messages/send', messageLimiter, requireAuth(), requirePermission('
     const success = await managerFor(req, res).sendMessage(text, toPublicKey, parsedChannelIdx, scopeOverride);
 
     if (success) {
+      // No message text in the audit row, by design.
+      auditMeshcoreEvent(req, 'meshcore_message_sent', 'messages', {
+        sourceId: req.params.id,
+        kind: isDm ? 'dm' : 'channel',
+        channelIdx: parsedChannelIdx ?? null,
+        toPublicKey: isDm ? toPublicKey : null,
+        scope: scopeOverride ?? null,
+        via: 'api',
+      });
       res.json({ success: true, message: 'Message sent' });
     } else {
       res.status(400).json({ success: false, error: 'Failed to send message' });
@@ -904,6 +954,11 @@ router.post('/rooms/post', messageLimiter, requireAuth(), requirePermission('mes
 
     const success = await managerFor(req, res).sendRoomPost(text!, roomPublicKey);
     if (success) {
+      auditMeshcoreEvent(req, 'meshcore_room_post_sent', 'messages', {
+        sourceId: req.params.id,
+        roomPublicKey,
+        via: 'api',
+      });
       res.json({ success: true, message: 'Room post sent' });
     } else {
       res.status(400).json({ success: false, error: 'Failed to send room post' });
@@ -914,6 +969,66 @@ router.post('/rooms/post', messageLimiter, requireAuth(), requirePermission('mes
     res.status(500).json({ success: false, error: 'Room post error' });
   }
 });
+
+/**
+ * POST /api/sources/:id/meshcore/rooms/clear-posts  (#6579)
+ * "Clear stored posts & re-sync": delete this room's received posts on this
+ * source and reset the companion's sync cursor for it (remove + re-add the
+ * room contact), so the next login pulls every post the room server still
+ * holds (32 on stock firmware). Body: { publicKey }.
+ *
+ * Nothing is transmitted here. With auto-sync on, the Room Sync scheduler
+ * makes the one owed login on its normal tick; otherwise the user logs in.
+ * One clear per room per 30 minutes, persisted in the database: 429 with
+ * `retryAfterSeconds` inside the window. Companion sources only. Needs
+ * configuration:write on this source.
+ */
+router.post('/rooms/clear-posts', meshcoreDeviceLimiter, requireAuth(),
+  // Source configuration write: it rewrites the radio's room contact and the
+  // room's sync state, like PATCH /rooms/sync-config (one gate per route).
+  requirePermission('configuration', 'write', { sourceIdFrom: 'params.id' }),
+  async (req: Request, res: Response) => {
+    try {
+      const { publicKey } = req.body as { publicKey?: string };
+      if (typeof publicKey !== 'string' || !isValidPublicKey(publicKey)) {
+        return fail(res, 400, 'INVALID_PUBLIC_KEY', 'Invalid public key format (expected 64-character hex string)');
+      }
+      const result = await managerFor(req, res).clearRoomPostsAndResync(publicKey);
+      switch (result.status) {
+        case 'done':
+          auditMeshcoreEvent(req, 'meshcore_room_posts_cleared', 'messages', {
+            sourceId: req.params.id,
+            roomPublicKey: publicKey,
+            deleted: result.deleted,
+          });
+          return ok(res, {
+            deleted: result.deleted,
+            resyncQueued: result.resyncQueued,
+            clearedAt: result.clearedAt,
+            nextAllowedAt: result.clearedAt + ROOM_CLEAR_COOLDOWN_MS,
+          });
+        case 'cooldown':
+          return fail(res, 429, 'ROOM_CLEAR_COOLDOWN',
+            'This room was cleared recently. Try again later.',
+            { retryAfterSeconds: Math.max(1, Math.ceil(result.retryAfterMs / 1000)) });
+        case 'unavailable':
+          return fail(res, 409, 'COMPANION_REQUIRED',
+            'Clearing room posts needs a connected Companion radio: only a Companion keeps a room contact.');
+        case 'not_room':
+          return fail(res, 404, 'ROOM_NOT_FOUND', 'No room server with that key on this source');
+        case 'not_on_device':
+          return failContactNotOnDevice(res);
+        case 'busy':
+          return fail(res, 409, 'ROOM_CLEAR_IN_PROGRESS', 'A clear for this room is already running');
+        default:
+          return fail(res, 500, 'ROOM_CLEAR_FAILED', result.error,
+            result.contactMissing ? { contactMissing: true } : undefined);
+      }
+    } catch (error) {
+      logger.error('[API] Error clearing room posts:', error);
+      return fail(res, 500, 'ROOM_CLEAR_FAILED', 'Failed to clear room posts');
+    }
+  });
 
 /**
  * GET /api/meshcore/rooms/sync-config?publicKey=...
@@ -928,7 +1043,10 @@ router.get('/rooms/sync-config', optionalAuth(), requirePermission('configuratio
     const sourceId = req.params.id!;
     const config = await databaseService.meshcore.getRoomSyncConfig(sourceId, publicKey);
     if (!config) {
-      return res.json({ success: true, enabled: false, intervalMinutes: 60, failureCount: 0, lastError: null });
+      return res.json({
+        success: true, enabled: false, intervalMinutes: 60, failureCount: 0, lastError: null,
+        lastClearAt: null, clearCooldownMs: ROOM_CLEAR_COOLDOWN_MS,
+      });
     }
     res.json({
       success: true,
@@ -938,6 +1056,9 @@ router.get('/rooms/sync-config', optionalAuth(), requirePermission('configuratio
       // toggle silently reading "off" with no explanation.
       failureCount: config.failureCount,
       lastError: config.lastError,
+      // "Clear stored posts & re-sync" (#6579): the UI shows the time left.
+      lastClearAt: config.lastClearAt,
+      clearCooldownMs: ROOM_CLEAR_COOLDOWN_MS,
     });
   } catch (error) {
     logger.error('[API] Error getting room sync config:', error);

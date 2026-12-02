@@ -22,13 +22,14 @@
  * leaves the server process.
  */
 
-import React, { useCallback, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MeshCoreActions } from './hooks/useMeshCore';
 import { MeshCoreRemoteStatsPanel } from './MeshCoreRemoteStatsPanel';
 import { MeshCoreAclManager } from './MeshCoreAclManager';
-import { CliConsoleBody, type CliConsoleBodyHandle } from './CliConsoleBody';
+import { CliConsoleBody, type CliConsoleBodyHandle, type CliRunResult } from './CliConsoleBody';
 import { REMOTE_ACTION_CATALOG } from './remoteActionCatalog';
+import { MeshCoreFirmwareUpdateSection } from './MeshCoreFirmwareUpdateSection';
 import { useSource } from '../../contexts/SourceContext';
 import { MeshCoreLoginProgress } from './MeshCoreLoginProgress';
 import { useMeshCoreRemoteSession } from './hooks/useMeshCoreRemoteSession';
@@ -37,6 +38,7 @@ import styles from './MeshCoreRemoteConsole.module.css';
 import { UiIcon } from '../icons';
 import { PasswordField } from '../shared/config/PasswordField';
 import { MeshCoreRemoteSettingsSection } from './MeshCoreRemoteSettingsSection';
+import { MeshCoreRoomGuestHint } from './MeshCoreRoomGuestHint';
 import type { LoraParams } from '../../utils/loraAirtime';
 
 
@@ -128,6 +130,16 @@ export const MeshCoreRemoteConsole: React.FC<MeshCoreRemoteConsoleProps> = ({
     canResume,
     sessionWhen,
   } = useMeshCoreRemoteSession({ publicKey, contactName, actions, log });
+  // #4943: the latest `start ota` result, however it was sent, for the
+  // Firmware update section's next steps.
+  const [otaResult, setOtaResult] = useState<CliRunResult | null>(null);
+  const handleCommandResult = useCallback((cmd: string, result: CliRunResult) => {
+    if (/^\s*start\s+ota\b/i.test(cmd)) setOtaResult(result);
+  }, []);
+  // #4943: another node's `start ota` reply must not show on this one.
+  useEffect(() => {
+    setOtaResult(null);
+  }, [publicKey]);
 
   const loginAgainButton = (
     <button
@@ -316,8 +328,19 @@ export const MeshCoreRemoteConsole: React.FC<MeshCoreRemoteConsoleProps> = ({
         />
       )}
 
+      {loggedIn && (
+        <MeshCoreFirmwareUpdateSection
+          sourceId={sourceId ?? null}
+          deviceType={isRepeater ? 'repeater' : 'room'}
+          disabled={blocked}
+          result={otaResult}
+          onStart={() => bodyRef.current?.requestConfirm('start ota')}
+        />
+      )}
+
       <CliConsoleBody
         ref={bodyRef}
+        onCommandResult={handleCommandResult}
         targetId={publicKey}
         targetName={contactName}
         history={sourceId ? { sourceId, target: publicKey } : undefined}
@@ -357,12 +380,28 @@ export const MeshCoreRemoteConsole: React.FC<MeshCoreRemoteConsoleProps> = ({
                 className="mrc-input"
               />
             </label>
-            <p className="mrc-modal-hint">
-              {t(
-                'meshcore.remoteConsole.password_hint',
-                'Leave blank for guest access. Admin commands require the node’s configured admin password.',
-              )}
-            </p>
+            {isRepeater ? (
+              <p className="mrc-modal-hint">
+                {t(
+                  'meshcore.remoteConsole.password_hint',
+                  'Leave blank for guest access. Admin commands require the node’s configured admin password.',
+                )}
+              </p>
+            ) : (
+              <>
+                <MeshCoreRoomGuestHint
+                  className="mrc-modal-hint"
+                  onUseDefault={setLoginPassword}
+                  disabled={loginBusy}
+                />
+                <p className="mrc-modal-hint">
+                  {t(
+                    'meshcore.remoteConsole.admin_password_hint',
+                    'Admin commands require the node’s configured admin password.',
+                  )}
+                </p>
+              </>
+            )}
             <label
               className={`mrc-modal-checkbox${capability && !capability.canRemember ? ' mrc-disabled' : ''}`}
               title={capability && !capability.canRemember ? capability.reason : undefined}

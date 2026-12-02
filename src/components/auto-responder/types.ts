@@ -31,6 +31,8 @@ export interface AutoResponderTrigger {
   channel?: number | 'dm' | 'none';
   scriptArgs?: string; // Optional CLI arguments for script execution (supports token expansion)
   cooldownSeconds?: number; // Per-node cooldown in seconds (0 = disabled, default)
+  /** Per-trigger switch (#6405). Only an explicit `false` turns it off; absent = enabled, so stored triggers keep working. */
+  enabled?: boolean;
 }
 
 export type TimerResponseType = 'script' | 'text';
@@ -104,6 +106,9 @@ export interface AutoResponderSectionProps {
   onEnabledChange: (enabled: boolean) => void;
   onTriggersChange: (triggers: AutoResponderTrigger[]) => void;
   onSkipIncompleteNodesChange: (enabled: boolean) => void;
+  /** #6449: also answer messages the sender flagged as automated. Default false (skip them). */
+  respondToAutomation?: boolean;
+  onRespondToAutomationChange?: (enabled: boolean) => void;
   /** False disables every control (no automation write permission). Default true. */
   canWrite?: boolean;
   /** True when the source cannot transmit; shows the paused note. */

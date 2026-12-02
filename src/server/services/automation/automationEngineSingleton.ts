@@ -109,11 +109,13 @@ function subscribe(): void {
  * must not trigger automations. Its bus event carries `filtered: 'ignore'`.
  */
 export function shouldRouteMeshCoreMessageToAutomations(
-  message: Pick<MeshCoreMessage, 'filtered'>,
+  message: Pick<MeshCoreMessage, 'filtered' | 'resynced'>,
 ): boolean {
   // A reaction row (#5759) is let through; the per-rule opt-in
   // (`includeMeshCoreReactions`) is enforced in meshCoreMessageMatchesFilter.
-  return !message.filtered;
+  // An old room post pulled again by "Clear stored posts & re-sync" (#6579)
+  // is not a new message, so it triggers nothing.
+  return !message.filtered && message.resynced !== true;
 }
 
 async function handleEvent(event: DataEvent): Promise<void> {
@@ -228,7 +230,7 @@ export async function routeEventToEngine(e: AutomationEngineService, event: Data
       // #6273: a passive MeshCore clock sample. Detection history lives in the
       // telemetry table; the engine only applies each rule's threshold.
       const data = event.data as NodeClockOffsetData;
-      await e.onClockOffset(data.publicKey, data.offsetSeconds, data.previousOffsets, data.sampleSource, sourceId);
+      await e.onClockOffset(data.nodeNum, data.publicKey, data.offsetSeconds, data.previousOffsets, data.sampleSource, sourceId);
       break;
     }
     case 'node:aircraft': {
@@ -261,6 +263,9 @@ export async function routeEventToEngine(e: AutomationEngineService, event: Data
           await e.onTelemetry(nodeNum, r.telemetryType, r.value, r.unit, sourceId, {
             answersOwnRequest: r.answersOwnRequest === true,
             localStats: r.localStats === true,
+            ...(r.meshcorePublicKey
+              ? { meshcore: { publicKey: r.meshcorePublicKey, name: r.meshcoreName ?? null, advType: r.meshcoreAdvType ?? null } }
+              : {}),
           });
         }
       }

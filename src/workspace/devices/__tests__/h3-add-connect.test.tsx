@@ -55,7 +55,7 @@ describe('h3 / i3 name and connect', () => {
       name: 'Station G2',
       type: 'meshtastic_tcp',
       enabled: true,
-      config: { host: '192.168.1.40', port: 4403, heartbeatIntervalSeconds: 30, autoConnect: true, mqttLink: { enabled: false } },
+      config: { host: '192.168.1.40', port: 4403, heartbeatIntervalSeconds: 60, autoConnect: true, mqttLink: { enabled: false } },
     });
     await wait(1700);
     // The rail's own poll of the new device runs every 15 s, so in this window only the flow's one read.

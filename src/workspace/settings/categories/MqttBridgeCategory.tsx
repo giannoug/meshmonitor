@@ -22,6 +22,7 @@ import BBoxMapEditor from '../../../components/BBoxMapEditor';
 import { UiIcon } from '../../../components/icons';
 import { MqttRootFieldError } from '../../../components/MQTT/MqttRootFieldError';
 import { MqttRootFinder } from '../../../components/MQTT/MqttRootFinder';
+import { TopicRewriteList } from '../../../components/MQTT/TopicRewriteList';
 import { applyRootToSubscriptions, defaultBridgeRegionRoot } from '../../../components/MQTT/mqttRootDefaults';
 import { BROKER_DISCOVERY_LINKS, matchBridgePreset } from '../../../components/MQTT/brokerPresets';
 import { BRIDGE_FORWARDING_MODES, BRIDGE_MODES, type BridgeConfigForm, type UplinkTopicMode } from '../../../components/MQTT/mqttBridgeConfig';
@@ -162,7 +163,7 @@ function forwardingSummary(t: T, f: BridgeConfigForm): string {
 }
 
 function rewritesSummary(t: T, f: BridgeConfigForm): string {
-  const pairs = [f.downlinkRewrite, f.uplinkRewrite].filter((r) => r && (r.from || r.to)) as Array<{ from: string; to: string }>;
+  const pairs = [...(f.downlinkRewrite ?? []), ...(f.uplinkRewrite ?? [])].filter((r) => r.from || r.to);
   if (pairs.length === 0) return t('workspace.settings.mqtt_bridge.rewrites_off');
   return pairs.map((r) => t('workspace.settings.mqtt_bridge.rewrite', { from: r.from, to: r.to })).join(' · ');
 }
@@ -570,29 +571,34 @@ function ForwardingRows({ b }: { b: MqttBridgeConfig }) {
 
 function RewriteRows({ b }: { b: MqttBridgeConfig }) {
   const { t } = useTranslation();
+  const readOnly = useReadOnly();
   const f = b.form;
-  const down = f.downlinkRewrite ?? { from: '', to: '' };
-  const up = f.uplinkRewrite ?? { from: '', to: '' };
+  // Today's lists (#6516): a rule per row, the uplink's first row marked while fan-out is off.
   return (
     <>
       <p className={pages.groupNote}>
         {t(
-          'mqtt_bridge_config.rewrites_help',
-          'Literal prefix replacement applied to topics as they cross the bridge. Leave both fields blank to disable a rewrite. MQTT wildcards (+, #) are not allowed.',
+          'mqtt_bridge_config.rewrites_help_list',
+          'Literal prefix replacement applied to topics as they cross the bridge. MQTT wildcards (+, #) are not allowed. Downlink uses the rule with the longest matching prefix, so several upstream branches can merge into one local prefix.',
         )}
       </p>
-      <SettingRow stacked id="mqtt-bridge.downlinkFrom" label={t('mqtt_bridge_config.downlink_rewrite_from', 'Downlink from')}>
-        <SettingText mono value={down.from} onChange={(v) => b.patch('downlinkRewrite', { ...down, from: v })} placeholder="msh/US" />
-      </SettingRow>
-      <SettingRow stacked id="mqtt-bridge.downlinkTo" label={t('mqtt_bridge_config.downlink_rewrite_to', 'Downlink to')}>
-        <SettingText mono value={down.to} onChange={(v) => b.patch('downlinkRewrite', { ...down, to: v })} placeholder="msh/local" />
-      </SettingRow>
-      <SettingRow stacked id="mqtt-bridge.uplinkFrom" label={t('mqtt_bridge_config.uplink_rewrite_from', 'Uplink from')}>
-        <SettingText mono value={up.from} onChange={(v) => b.patch('uplinkRewrite', { ...up, from: v })} placeholder="msh/local" />
-      </SettingRow>
-      <SettingRow stacked id="mqtt-bridge.uplinkTo" label={t('mqtt_bridge_config.uplink_rewrite_to', 'Uplink to')}>
-        <SettingText mono value={up.to} onChange={(v) => b.patch('uplinkRewrite', { ...up, to: v })} placeholder="msh/US" />
-      </SettingRow>
+      <TopicRewriteList
+        title={t('mqtt_bridge_config.downlink_rewrites', 'Downlink (to local broker)')}
+        rows={f.downlinkRewrite ?? []}
+        onChange={(rows) => b.patch('downlinkRewrite', rows)}
+        disabled={readOnly}
+        fromPlaceholder="msh/US"
+        toPlaceholder="msh/local"
+      />
+      <TopicRewriteList
+        title={t('mqtt_bridge_config.uplink_rewrites', 'Uplink (to upstream)')}
+        rows={f.uplinkRewrite ?? []}
+        onChange={(rows) => b.patch('uplinkRewrite', rows)}
+        disabled={readOnly}
+        fromPlaceholder="msh/local"
+        toPlaceholder="msh/US"
+        markPrimary={!f.uplinkRewriteFanOut}
+      />
     </>
   );
 }

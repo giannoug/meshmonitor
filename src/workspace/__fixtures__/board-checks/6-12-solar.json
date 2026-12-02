@@ -12,7 +12,7 @@
     "Nodes analyzed",
     "Avg charge",
     "Avg discharge",
-    "Solar production points",
+    "Nodes with sunlight data",
     "Recent daily patterns"
   ],
   "absent": [],

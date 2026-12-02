@@ -10,10 +10,10 @@ Multi-Source lets a single MeshMonitor deployment talk to **multiple meshes at o
 
 A **source** is one upstream connection MeshMonitor speaks to. Each source has:
 
-- A **type**: `meshtastic_tcp`, `meshcore`, `meshcore_mqtt` (reads a MeshCore region feed, no radio; see [MeshCore MQTT Ingest](/features/meshcore-mqtt-ingest)), `mqtt_broker` (embedded MQTT broker hosting locally-connected clients), `mqtt_bridge` (MQTT client to one upstream broker, optionally attached to a sibling `mqtt_broker` for fan-out; see [Embedded MQTT Broker & Bridge](/features/mqtt-broker)), or `reticulum`. Serial and BLE Meshtastic nodes connect through the Serial Bridge / BLE Bridge sidecars and appear as `meshtastic_tcp` sources pointing at the bridge container. MeshCore connects directly — USB or TCP through the UI. No sidecar either way.
+- A **type**: `meshtastic_tcp`, `meshcore`, `meshcore_mqtt` (reads a MeshCore region feed, no radio; see [MeshCore MQTT Ingest](/features/meshcore-mqtt-ingest)), `meshcore_mqtt_broker` (embedded broker MeshCore observers publish to, no radio; see [MeshCore MQTT Broker](/features/meshcore-mqtt-broker)), `mqtt_broker` (embedded MQTT broker hosting locally-connected clients), `mqtt_bridge` (MQTT client to one upstream broker, optionally attached to a sibling `mqtt_broker` for fan-out; see [Embedded MQTT Broker & Bridge](/features/mqtt-broker)), or `reticulum`. Serial and BLE Meshtastic nodes connect through the Serial Bridge / BLE Bridge sidecars and appear as `meshtastic_tcp` sources pointing at the bridge container. MeshCore connects directly — USB or TCP through the UI. No sidecar either way.
 - Its own **connection settings** (host, port, device path, credentials)
 - Its own **scheduler** (auto-responder, auto-announce, auto-traceroute, auto-ack)
-- Its own **Virtual Node** endpoint (TCP sources only)
+- Its own **Virtual Node** endpoint (`meshtastic_tcp` and `meshcore` sources)
 - Its own **permissions** — which users can see/write to it
 
 Sources are stored in the database and managed through the UI, not environment variables.
@@ -40,7 +40,7 @@ Open the **Sources sidebar** on the dashboard (admin only) to:
 - **Add source** — click the **+** button next to the Sources header, choose a type, fill in connection details, save
 - **Edit** — rename, re-host, re-port, toggle Virtual Node, or change other per-source settings
 - **Enable / Disable** — pause an upstream connection without deleting it
-- **Delete** — remove the connection and its source-scoped data
+- **Delete** — remove the connection and its source-scoped data. For a MeshCore source this includes the stored device identity key and the channel slots with their secrets.
 
 ![Source options menu with Edit, Enable/Disable, and Delete actions](/images/features/sources-options-menu.png)
 
@@ -77,6 +77,11 @@ The badge obeys the permissions you already hold:
 - Muted conversations never light the badge.
 - Anonymous visitors see no badges, because unread state belongs to a user.
 
+To also count channel replies and tapbacks to messages a source sent, click
+**Include replies** beside the indicator toggle. It is off by default and
+saved to your account. A reply counts only if you can read its channel on that source
+and you have not muted that channel. **Mark all read** then clears those replies too.
+
 MeshCore and Reticulum sources show no badge. Their messages live in other tables, and
 MeshMonitor leaves them out rather than showing a zero it cannot stand behind.
 
@@ -88,24 +93,53 @@ Nearly every top-level view has a **source picker** in the header. It controls w
 - **Unified mode** (where available) — combines messages/telemetry/traceroutes across all sources while still tagging each row with its originating source
   - On **Unified Messages**, pick **All Channels** in the channel list to read every channel you can open in one feed. Each message carries a tag with its channel and a pill for each source that heard it. Direct messages are left out; read those on the source's own Messages tab.
   - A MeshCore message heard by several of your sources shows as **one row**, with a pill for each source that heard it. Only sources you can read are counted.
+  - **Server-decrypted (channel database) channels** are shared by every source. A user who may read such a channel sees it, and its messages, under every source that heard it, together with those sources' names, even without a grant on the source itself. This is intended: it is what lets you give a viewer one channel (for example an anonymous viewer on an MQTT bridge) and nothing else. Grant a channel-database entry only to people who may know which sources hear it.
   - The **left border** of each message shows its mesh protocol: green for Meshtastic (MQTT sources included), orange for MeshCore, the accent colour for Reticulum. Hover the card to read the protocol name. The **source pills** keep one colour per source, so you can still tell which source heard a message. Channel and DM views on a single source draw the same protocol stripe on each message.
 
 Your picker choice persists per view and per user.
 
+### Sending from Unified Messages
+
+Pick one channel and a send box appears under the message feed. It is not shown on **All Channels**, and only signed-in users see it.
+
+![Unified Messages send composer with the Send from picker](/images/features/unified-send-composer.png)
+
+- **Send from** lists the nodes that can send on this channel right now. A node that you may use but that cannot send at the moment (not connected, transmit off, MQTT send turned off) shows greyed out, with the reason. A node you have no permission for does not appear. If every node is greyed out, the box is disabled until one comes back.
+- **One click sends one message from one node**, on that node's own channel. Nothing goes to the other nodes that share the channel name.
+- **MeshMonitor remembers your pick per channel, per browser.** If the remembered node can no longer send, it switches to the first node that can and tells you which one it now uses.
+- **Limits follow the node you chose.** Meshtastic and MQTT nodes allow 200 bytes. A MeshCore node allows less, because its name counts against the packet. Newlines work on Meshtastic and MQTT, not on MeshCore.
+- **Errors keep your text.** If the server says you send too fast, the box shows how long to wait. If a node is not connected or has transmit off, it says so and refreshes the list. MeshMonitor never retries a send for you; press Send again if you want to.
+
+#### Replies and tapbacks
+
+![Replying from Unified Messages, with the reply and react buttons under each message](/images/features/unified-send-reply.png)
+
+![Picking a tapback; the picker names the node that will send it](/images/features/unified-send-react.png)
+
+With one channel selected, hover a message (or tab to it) to see **Reply** and **React** buttons under it. On a touch screen they always show. They do not appear on All Channels, in the public view, or on a message MeshMonitor cannot answer (a Meshtastic message with no packet id, a MeshCore reaction, a Reticulum message).
+
+- **Reply** puts a "Replying to ..." banner above the send box. The reply goes out from the node picked in **Send from**, which lists only nodes of the same protocol as the message. On MeshCore the box starts with `@[Name]: `, because MeshCore replies are plain text. A MeshCore reply goes out on the region of the message you reply to, as in the per-source view. Cancel the banner and your text stays.
+- **React** opens the emoji picker at once. Pick an emoji to send it: one click, one packet. To use another node, close the picker, change **Send from** in the banner, and press **Choose reaction**.
+- **MeshCore tapbacks need a node that heard the message, with reactions turned on.** A MeshCore node that did not hear it shows greyed out ("did not hear this message"), and so does one with reactions off.
+- Errors keep your target and text, and MeshMonitor never retries for you.
+
+Messages you sent from a Meshtastic or MQTT node show a status icon next to the time: pending, transmitted to the mesh, received by the target, failed, or timed out. MeshCore messages show no status icon here.
+
+
 ## Virtual Node
 
-Virtual Node is a MeshMonitor feature that lets mobile Meshtastic apps connect *through* MeshMonitor instead of directly to the node. In 4.0 it is **per-source**.
+Virtual Node is a MeshMonitor feature that lets mobile Meshtastic and MeshCore apps connect *through* MeshMonitor instead of directly to the node. In 4.0 it is **per-source**.
 
-- Only `meshtastic_tcp` sources support Virtual Node — MeshCore and MQTT sources ignore VN settings
+- `meshtastic_tcp` sources serve the Meshtastic apps. `meshcore` sources (since 4.11) serve the MeshCore app; see [MeshCore Virtual Node](/configuration/virtual-node#meshcore-virtual-node). MQTT sources have no Virtual Node.
 - Each source can expose its own VN endpoint on its own port
 - Ports must be unique across sources — the API rejects collisions with HTTP 409
 
 ### Enabling on a source
 
-1. Open **Dashboard → Edit Source** on the TCP source you want to expose
+1. Open **Dashboard → Edit Source** on the source you want to expose
 2. Expand the **Virtual Node** section
 3. Toggle it on
-4. Choose a port (the previous global default was `4404`)
+4. Choose a port (Meshtastic default `4404`, MeshCore `5000`)
 5. Decide whether to allow admin commands through the VN (reduces security — leave off unless you know you need it)
 6. Save
 
@@ -200,7 +234,7 @@ Everything that used to be a single global setting is now per-source:
 Two display choices are remembered too:
 
 - **Show MQTT/Bridge Messages** in the Channels view is saved per user and per source. Turning it on for one source leaves the others as they were. MeshMonitor saves it to your account, so it follows you to another browser. Anonymous users keep it in the browser only.
-- **Unified Messages** remembers the channel you last picked in its selector, per browser. It restores that channel on your next visit when the channel still exists, or when you chose **All channels**. If you never pick one, the page chooses as before.
+- **Unified Messages** remembers the channel you last picked in its selector, per browser. It restores that channel on your next visit when the channel still exists, or when you chose **All channels**. If you never pick one, the page chooses as before. It also remembers which node you send from, per channel and per browser.
 
 For global behavior that isn't source-specific (theme, language, map center, push VAPID keys, session policy), use the new **Global Settings** page — the gear icon in the dashboard sidebar footer.
 

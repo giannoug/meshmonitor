@@ -13,7 +13,7 @@
  *   own key lists;
  * - that Solar is a page of its own on phone.
  * Whether a save can start a run is not asserted here, apart from Recalculate
- * now and Fetch Estimates Now running once when asked.
+ * now and Refresh Now running once when asked.
  */
 import { describe, it, expect } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -92,24 +92,24 @@ describe('13-10 / 13-26 background jobs', () => {
     await waitFor(() => expect(log.writes.filter((w) => w.path === '/api/analysis/mesh-issues/run-now')).toHaveLength(1));
   });
 
-  it('coverage retention and solar save as you go; Fetch Estimates Now asks once', async () => {
+  it('coverage retention and solar save as you go', async () => {
     const { log } = renderServer(PATH);
     const days = await screen.findByLabelText('RF reception retention (days)');
     fireEvent.change(days, { target: { value: '14' } });
     fireEvent.blur(days);
     await waitFor(() => expect(settingsWrites(log)).toContainEqual({ coverage_retention_days: '14' }));
-    const lat = screen.getByLabelText(/^Latitude/);
-    fireEvent.change(lat, { target: { value: '38.1' } });
-    fireEvent.blur(lat);
-    await waitFor(() => expect(settingsWrites(log)).toContainEqual({ solarMonitoringLatitude: '38.1' }));
+    fireEvent.change(screen.getByLabelText(/^Grid cell size/), { target: { value: '0.25' } });
+    await waitFor(() => expect(settingsWrites(log)).toContainEqual({ solarMonitoringGridSize: '0.25' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Solar Monitoring' }));
     await waitFor(() => expect(settingsWrites(log)).toContainEqual({ solarMonitoringEnabled: '0' }));
   });
 
-  it('Fetch Estimates Now triggers one solar fetch', async () => {
+  it('Refresh Now starts one solar refresh', async () => {
     const { log } = renderServer(PATH);
-    fireEvent.click(await screen.findByRole('button', { name: 'Fetch Estimates Now' }));
-    await waitFor(() => expect(log.writes.filter((w) => w.path === '/api/solar/trigger')).toHaveLength(1));
+    const button = await screen.findByRole('button', { name: 'Refresh Now' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(log.writes.filter((w) => w.path === '/api/solar/refresh')).toHaveLength(1));
   });
 
   it('reads each status once on open: no poll while nothing runs', async () => {
@@ -166,10 +166,11 @@ describe('13-10 / 13-26 background jobs', () => {
     const link = await screen.findByRole('link', { name: /Solar Monitoring/ });
     fireEvent.click(link);
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/server/background-jobs/solar'));
-    expect(await screen.findByLabelText(/^Latitude/)).toHaveValue(37.98);
+    // On phone a select is a button that opens a sheet; it shows the stored choice.
+    expect(await screen.findByLabelText(/^Grid cell size/)).toHaveTextContent('0.1° (about 11 km)');
     const back = screen.getAllByRole('link', { name: /Background jobs/ });
     expect(back.some((a) => a.getAttribute('href') === '/server/background-jobs')).toBe(true);
-    expect(within(document.body).getByRole('button', { name: 'Fetch Estimates Now' })).toBeInTheDocument();
+    expect(within(document.body).getByRole('button', { name: 'Refresh Now' })).toBeInTheDocument();
   });
 
   it('settings viewers without write cannot open it', async () => {

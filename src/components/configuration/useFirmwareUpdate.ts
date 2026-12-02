@@ -137,11 +137,12 @@ export const STEP_ORDER: Array<{ key: string; label: string }> = [
 
 
 /** The releases query (key, request, staleTime), shared by every reader so they share one cache entry. */
-export function firmwareReleasesQuery(csrfFetch: ReturnType<typeof useCsrfFetch>, baseUrl: string) {
+export function firmwareReleasesQuery(csrfFetch: ReturnType<typeof useCsrfFetch>, baseUrl: string, sourceId: string | null) {
+  const sourceQuery = sourceId ? `?sourceId=${encodeURIComponent(sourceId)}` : '';
   return {
-    queryKey: ['firmware', 'releases'],
+    queryKey: ['firmware', 'releases', sourceId ?? null],
     queryFn: async (): Promise<FirmwareReleasesResponse> => {
-      const res = await csrfFetch(`${baseUrl}/api/firmware/releases`);
+      const res = await csrfFetch(`${baseUrl}/api/firmware/releases${sourceQuery}`);
       if (!res.ok) throw new Error('Failed to fetch firmware releases');
       return res.json();
     },
@@ -161,6 +162,7 @@ export function useFirmwareUpdate(baseUrl: string) {
   const { sourceId } = useSource();
   const withSource = <T extends Record<string, unknown>>(body: T): T & { sourceId?: string } =>
     sourceId ? { ...body, sourceId } : body;
+  const sourceQuery = sourceId ? `?sourceId=${encodeURIComponent(sourceId)}` : '';
 
   // Derive gateway info from poll data
   const { data: pollData } = usePoll();
@@ -256,9 +258,10 @@ export function useFirmwareUpdate(baseUrl: string) {
 
   // Query: firmware status (polls every 5s)
   const { data: statusData } = useQuery<FirmwareStatusResponse>({
-    queryKey: ['firmware', 'status'],
+    // #4943: channel and custom URL are per source, so key and ask by source.
+    queryKey: ['firmware', 'status', sourceId ?? null],
     queryFn: async () => {
-      const res = await csrfFetch(`${baseUrl}/api/firmware/status`);
+      const res = await csrfFetch(`${baseUrl}/api/firmware/status${sourceQuery}`);
       if (!res.ok) throw new Error('Failed to fetch firmware status');
       return res.json();
     },
@@ -266,7 +269,7 @@ export function useFirmwareUpdate(baseUrl: string) {
   });
 
   // Query: firmware releases (staleTime: 60s)
-  const { data: releasesData } = useQuery<FirmwareReleasesResponse>(firmwareReleasesQuery(csrfFetch, baseUrl));
+  const { data: releasesData } = useQuery<FirmwareReleasesResponse>(firmwareReleasesQuery(csrfFetch, baseUrl, sourceId));
 
   // Query: firmware backups
   const { data: backupsData } = useQuery<FirmwareBackupsResponse>({
@@ -319,7 +322,7 @@ export function useFirmwareUpdate(baseUrl: string) {
       const res = await csrfFetch(`${baseUrl}/api/firmware/channel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(withSource(body)),
       });
       if (!res.ok) {
         const data = await res.json();
@@ -352,6 +355,8 @@ export function useFirmwareUpdate(baseUrl: string) {
     try {
       const res = await csrfFetch(`${baseUrl}/api/firmware/check`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(withSource({})),
       });
       if (!res.ok) {
         const data = await res.json();

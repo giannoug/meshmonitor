@@ -2,7 +2,8 @@
  * SolarMonitoringReport — analyzes battery / voltage telemetry to identify
  * likely solar-powered nodes. Port of MeshManager's SolarMonitoring view.
  *
- * Renders per-node battery/voltage line + solar-production bar overlay,
+ * Renders per-node battery/voltage line + Open-Meteo sunlight overlay (W/m²
+ * at the node's own grid cell, #6523),
  * reference lines for healthy levels, and an optional forecast simulation
  * extending the chart into the future.
  */
@@ -12,13 +13,14 @@ import { UiIcon } from '../icons';
 import { SolarOverridesPanel } from './SolarOverridesPanel';
 import {
   useSolarMonitoringReport,
-  type ForecastDay,
+  type NodeSimulation,
   type SolarForecastAnalysis,
   type SolarNode,
   type SolarPattern,
   type SolarProductionPoint,
 } from './useSolarMonitoringReport';
 import { NumberInput } from '../common/NumberInput';
+import SolarCredit from '../SolarCredit';
 import {
   Area,
   CartesianGrid,
@@ -84,8 +86,8 @@ const SolarMonitoringReport: React.FC = () => {
             onClick={onRunForecast}
             disabled={forecastLoading}
             title={t(
-              'analysis.solar_monitoring.forecast_help',
-              'Project battery state across the next several days using forecast.solar production estimates.',
+              'analysis.solar_monitoring.forecast_sunlight_help',
+              "Project battery state across the next few days from the Open-Meteo sunlight forecast at each node's location.",
             )}
           >
             {forecastLoading
@@ -118,7 +120,7 @@ const SolarMonitoringReport: React.FC = () => {
           avgCharging={data.avg_charging_hours_per_day}
           avgDischarge={data.avg_discharge_hours_per_day}
           lookbackDays={data.lookback_days}
-          solarPointCount={data.solar_production.length}
+          sunlightNodeCount={data.solar_nodes.filter((n) => (n.solar_production?.length ?? 0) > 0).length}
         />
       )}
 
@@ -150,7 +152,7 @@ const SolarMonitoringReport: React.FC = () => {
             <SolarNodeCard
               key={node.node_num}
               node={node}
-              solarProduction={data.solar_production}
+              solarProduction={node.solar_production ?? EMPTY_PRODUCTION}
               forecast={forecast}
               canWriteOverrides={canWriteOverrides}
               overrideBusy={overrideBusy}
@@ -163,14 +165,18 @@ const SolarMonitoringReport: React.FC = () => {
   );
 };
 
+const EMPTY_PRODUCTION: SolarProductionPoint[] = [];
+
 export const SolarSummary: React.FC<{
   totalAnalyzed: number;
   solarCount: number;
   avgCharging: number | null;
   avgDischarge: number | null;
   lookbackDays: number;
-  solarPointCount: number;
-}> = ({ totalAnalyzed, solarCount, avgCharging, avgDischarge, lookbackDays, solarPointCount }) => (
+  sunlightNodeCount: number;
+}> = ({ totalAnalyzed, solarCount, avgCharging, avgDischarge, lookbackDays, sunlightNodeCount }) => {
+  const { t } = useTranslation();
+  return (
   <div className="reports-stats">
     <Stat label="Lookback" value={`${lookbackDays} d`} />
     <Stat label="Nodes analyzed" value={String(totalAnalyzed)} />
@@ -183,9 +189,13 @@ export const SolarSummary: React.FC<{
       label="Avg discharge hrs/day"
       value={avgDischarge !== null ? `${avgDischarge.toFixed(1)} h` : '—'}
     />
-    <Stat label="Solar production points" value={String(solarPointCount)} />
+    <Stat
+      label={t('analysis.solar_monitoring.sunlight_nodes', 'Nodes with sunlight data')}
+      value={String(sunlightNodeCount)}
+    />
   </div>
-);
+  );
+};
 
 const Stat: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="reports-stat">
@@ -194,67 +204,33 @@ const Stat: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   </div>
 );
 
-export const ForecastResults: React.FC<{
-  forecast: SolarForecastAnalysis;
-  /** Draws the forecast days in place of today's table (the Workspace phone's day tiles). */
-  renderDays?: (days: ForecastDay[]) => ReactNode;
-}> = ({ forecast, renderDays }) => {
+export const ForecastResults: React.FC<{ forecast: SolarForecastAnalysis }> = ({ forecast }) => {
+  const { t } = useTranslation();
   return (
     <div className="reports-panel reports-forecast">
       <div className="reports-forecast__header">
         <h3 className="reports-forecast__title">
-          <UiIcon name="weather" size={18} /> Solar Forecast
+          <UiIcon name="weather" size={18} /> {t('analysis.solar_monitoring.forecast_title', 'Solar Forecast')}
         </h3>
         <div className="reports-forecast__sub">
-          Based on {forecast.historical_days_analyzed} historical day(s) avg{' '}
-          <strong>{forecast.avg_historical_daily_wh.toFixed(0)} Wh/day</strong>.{' '}
-          {forecast.nodes_at_risk_count} of {forecast.solar_simulations.length} solar nodes
-          predicted at risk.
+          {t('analysis.solar_monitoring.forecast_summary', {
+            atRisk: forecast.nodes_at_risk_count,
+            total: forecast.solar_simulations.length,
+          })}
+          {forecast.nodes_without_forecast > 0 && (
+            <>
+              {' '}
+              {t('analysis.solar_monitoring.forecast_without', { count: forecast.nodes_without_forecast })}
+            </>
+          )}
         </div>
       </div>
 
       {forecast.low_output_warning && (
         <div className="reports-banner reports-banner--warning">
-          <UiIcon name="alert" size={15} /> Forecast output is significantly below historical average — battery levels may
-          drop on at-risk nodes.
+          <UiIcon name="alert" size={15} /> {t('analysis.solar_monitoring.forecast_low_warning')}
         </div>
       )}
-
-      {forecast.forecast_days.length > 0 &&
-        (renderDays ? (
-          renderDays(forecast.forecast_days)
-        ) : (
-          <div className="reports-table-wrap">
-            <table className="reports-table">
-              <thead>
-                <tr>
-                  <th>Day</th>
-                  <th>Forecast Wh</th>
-                  <th>Historical Wh</th>
-                  <th>% of avg</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {forecast.forecast_days.map((d) => (
-                  <tr key={d.date}>
-                    <td>{d.date}</td>
-                    <td>{d.forecast_wh.toFixed(0)}</td>
-                    <td>{d.avg_historical_wh.toFixed(0)}</td>
-                    <td>{d.pct_of_average.toFixed(0)}%</td>
-                    <td>
-                      {d.is_low ? (
-                        <span className="reports-pill reports-pill--warn">Low</span>
-                      ) : (
-                        <span className="reports-pill reports-pill--ok">OK</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ))}
 
       {forecast.nodes_at_risk.length > 0 && (
         <div>
@@ -276,11 +252,57 @@ export const ForecastResults: React.FC<{
   );
 };
 
+/** One node's daily sunlight forecast against its own cell's recent average. */
+const NodeForecastDays: React.FC<{ simulation: NodeSimulation }> = ({ simulation }) => {
+  const { t } = useTranslation();
+  if (simulation.forecast_days.length === 0) return null;
+  return (
+    <div>
+      <p className="reports-node__patterns-title">
+        {t('analysis.solar_monitoring.forecast_node_title', {
+          days: simulation.historical_days_analyzed,
+          avg: simulation.avg_historical_daily_wh_m2.toFixed(0),
+        })}
+      </p>
+      <div className="reports-table-wrap">
+        <table className="reports-table">
+          <thead>
+            <tr>
+              <th>{t('analysis.solar_monitoring.forecast_col_day', 'Day')}</th>
+              <th>{t('analysis.solar_monitoring.forecast_col_forecast', 'Forecast Wh/m²')}</th>
+              <th>{t('analysis.solar_monitoring.forecast_col_average', 'Average Wh/m²')}</th>
+              <th>{t('analysis.solar_monitoring.forecast_col_pct', '% of avg')}</th>
+              <th>{t('analysis.solar_monitoring.forecast_col_status', 'Status')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {simulation.forecast_days.map((d) => (
+              <tr key={d.date}>
+                <td>{d.date}</td>
+                <td>{d.forecast_wh_m2.toFixed(0)}</td>
+                <td>{d.avg_historical_wh_m2.toFixed(0)}</td>
+                <td>{d.pct_of_average.toFixed(0)}%</td>
+                <td>
+                  {d.is_low ? (
+                    <span className="reports-pill reports-pill--warn">Low</span>
+                  ) : (
+                    <span className="reports-pill reports-pill--ok">OK</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
 interface ChartPoint {
   timestamp: number;
   value?: number | null;
   forecastBattery?: number | null;
-  solarWh?: number | null;
+  sunlight?: number | null;
 }
 
 export const SolarNodeCard: React.FC<{
@@ -292,7 +314,9 @@ export const SolarNodeCard: React.FC<{
   onSetOverride?: (isSolar: boolean | null) => void;
   /** Draws the daily patterns in place of today's table (the Workspace phone's Daily pattern row). */
   renderPatterns?: (node: SolarNode) => ReactNode;
-}> = ({ node, solarProduction, forecast, canWriteOverrides, overrideBusy, onSetOverride, renderPatterns }) => {
+  /** Draws the node's forecast days in place of today's table (the Workspace phone's day tiles). */
+  renderForecastDays?: (simulation: NodeSimulation) => ReactNode;
+}> = ({ node, solarProduction, forecast, canWriteOverrides, overrideBusy, onSetOverride, renderPatterns, renderForecastDays }) => {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
 
@@ -313,12 +337,12 @@ export const SolarNodeCard: React.FC<{
     const solarByHour = new Map<number, number>();
     for (const sp of solarProduction) {
       const hour = Math.floor(sp.timestamp / HOUR) * HOUR;
-      solarByHour.set(hour, sp.wattHours);
+      solarByHour.set(hour, sp.wattsPerM2);
     }
     const points: ChartPoint[] = node.chart_data.map((p) => ({
       timestamp: p.timestamp,
       value: p.value,
-      solarWh: solarByHour.get(Math.floor(p.timestamp / HOUR) * HOUR) ?? null,
+      sunlight: solarByHour.get(Math.floor(p.timestamp / HOUR) * HOUR) ?? null,
     }));
     const telemetryHours = new Set(
       points.map((p) => Math.floor(p.timestamp / HOUR) * HOUR),
@@ -328,7 +352,7 @@ export const SolarNodeCard: React.FC<{
     // Add solar-only hourly points the telemetry didn't cover
     for (const [hour, wh] of solarByHour.entries()) {
       if (!telemetryHours.has(hour) && hour <= lastTs) {
-        points.push({ timestamp: hour, value: null, solarWh: wh });
+        points.push({ timestamp: hour, value: null, sunlight: wh });
       }
     }
 
@@ -340,7 +364,7 @@ export const SolarNodeCard: React.FC<{
         timestamp: lastTs + 1,
         value: null,
         forecastBattery: typeof lastValue === 'number' ? lastValue : null,
-        solarWh: null,
+        sunlight: null,
       });
       for (const s of nodeForecast.simulation) {
         const ts = new Date(s.timestamp).getTime();
@@ -350,14 +374,14 @@ export const SolarNodeCard: React.FC<{
           timestamp: ts,
           value: null,
           forecastBattery: s.simulated_battery,
-          solarWh: solarByHour.get(hour) ?? null,
+          sunlight: solarByHour.get(hour) ?? null,
         });
       }
     } else {
       // Even without forecast, append future solar-only points
       for (const [hour, wh] of solarByHour.entries()) {
         if (hour > lastTs) {
-          points.push({ timestamp: hour, value: null, solarWh: wh });
+          points.push({ timestamp: hour, value: null, sunlight: wh });
         }
       }
     }
@@ -381,7 +405,8 @@ export const SolarNodeCard: React.FC<{
 
   const yMin = isPercent ? 0 : 3.0;
   const yMax = isPercent ? 105 : 4.3;
-  const hasSolar = chartData.some((p) => typeof p.solarWh === 'number');
+  const hasSolar = chartData.some((p) => typeof p.sunlight === 'number');
+  const sunlightLabel = t('analysis.solar_monitoring.sunlight_series', 'Sunlight W/m²');
   const hasForecast = chartData.some((p) => typeof p.forecastBattery === 'number');
 
   return (
@@ -499,7 +524,7 @@ export const SolarNodeCard: React.FC<{
                     orientation="right"
                     stroke="var(--color-warning)"
                     fontSize={11}
-                    tickFormatter={(v: number) => `${Math.round(v)} Wh`}
+                    tickFormatter={(v: number) => `${Math.round(v)} W/m²`}
                     hide={!hasSolar}
                   />
                   <Tooltip
@@ -512,7 +537,8 @@ export const SolarNodeCard: React.FC<{
                     }}
                     labelStyle={{ color: 'var(--color-text-subtle)' }}
                     formatter={(value, name) => {
-                      if (name === 'solarWh') return [`${Number(value).toFixed(0)} Wh`, 'Solar'];
+                      if (name === sunlightLabel)
+                        return [`${Number(value).toFixed(0)} W/m²`, sunlightLabel];
                       if (name === 'forecastBattery')
                         return [
                           isPercent ? `${value}%` : `${Number(value).toFixed(2)} V`,
@@ -557,7 +583,7 @@ export const SolarNodeCard: React.FC<{
                     <Area
                       yAxisId="right"
                       type="monotone"
-                      dataKey="solarWh"
+                      dataKey="sunlight"
                       fill="var(--color-warning)"
                       fillOpacity={0.18}
                       stroke="var(--color-warning)"
@@ -565,7 +591,7 @@ export const SolarNodeCard: React.FC<{
                       strokeWidth={1}
                       isAnimationActive={false}
                       connectNulls={false}
-                      name="Solar Wh"
+                      name={sunlightLabel}
                     />
                   )}
 
@@ -601,6 +627,12 @@ export const SolarNodeCard: React.FC<{
               </ResponsiveContainer>
             </div>
           )}
+          {chartData.length > 0 && hasSolar && <SolarCredit />}
+
+          {nodeForecast &&
+            (renderForecastDays && nodeForecast.forecast_days.length > 0
+              ? renderForecastDays(nodeForecast)
+              : <NodeForecastDays simulation={nodeForecast} />)}
 
           {node.recent_patterns.length > 0 &&
             (renderPatterns ? renderPatterns(node) : <SolarDailyPatterns patterns={node.recent_patterns} />)}

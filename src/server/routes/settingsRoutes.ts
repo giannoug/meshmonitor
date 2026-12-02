@@ -23,6 +23,13 @@ import { invalidateCoverageMqttEnabled } from '../services/coverageMqttSettings.
 import { invalidateSignFlipContext, SIGN_FLIP_SETTING_KEYS } from '../services/signFlipCorrection.js';
 import { COVERAGE_MQTT_ENABLED_SETTING } from '../../utils/coverage.js';
 import { CHART_Y_RANGE_SETTING, normalizeChartYRangeMap } from '../../utils/chartYRange.js';
+import {
+  WALKABOUT_SNR_BANDS_SETTING,
+  WALKABOUT_SNR_BAND_RANGE,
+  formatWalkaboutSnrBands,
+  parseWalkaboutSnrBandsText,
+  validateWalkaboutSnrBands,
+} from '../../utils/walkabout.js';
 import { VALID_SETTINGS_KEYS, GLOBAL_ONLY_SETTINGS_KEYS, ADMIN_ONLY_SETTINGS_KEYS, stripSecretSettings, isSecretSettingKey, isValidSecurityDeadNodeDays, SECURITY_DEAD_NODE_DAYS_RANGE } from '../constants/settings.js';
 import { TRANSLATION_PROVIDER_URL_SETTING_KEYS } from '../../types/translationProviders.js';
 import { ok, fail } from '../utils/apiResponse.js';
@@ -46,6 +53,11 @@ import {
   readNewestAcrossSources,
 } from '../utils/sourceScopedAccess.js';
 import { validateFilterNameRegexOnSave } from '../utils/filterNameRegex.js';
+import { validateNodeNameSanitizerSettings } from '../../utils/nodeNameSanitizer.js';
+import { NODE_NAME_SANITIZE_KEYS } from '../../utils/nodeNameSanitizerConstants.js';
+import { reloadNodeNameSanitizer } from '../services/nodeNameSanitizerService.js';
+import { reloadPublicInstanceConfig } from '../services/publicInstanceConfig.js';
+import { PUBLIC_INSTANCE_SETTING_KEYS } from '../../utils/publicInstanceMode.js';
 import { positionEstimationScheduler } from '../services/positionEstimationScheduler.js';
 import {
   autoEnrichmentScheduler,
@@ -77,6 +89,7 @@ import {
   isValidAutoAckMaxResponses,
 } from '../autoAckResponseCap.js';
 import { clampIntervalSetting, GEOFENCE_WHILE_INSIDE_MINUTES } from '../utils/schedulerInterval.js';
+import { normalizeTracerouteIntervalMinutes } from '../utils/tracerouteInterval.js';
 import { GEOFENCE_RADIUS_KM_MAX } from '../../utils/geofenceLimits.js';
 import { keepServerRunState, parseStoredTriggers } from '../utils/timerRunState.js';
 import { findSplitTimerTooFrequent, findTimerTooManyChannels } from '../utils/timerSplitGuard.js';
@@ -475,6 +488,16 @@ router.post('/', requirePermission('settings', 'write', { sourceIdFrom: 'query' 
       }
     }
 
+    // Node-name anti-spam (#6382): booleans, the placeholder size, and every
+    // custom pattern (RE2, at most 256 characters) must be valid before any
+    // write, so a bad regex is a 400 rather than a silently skipped rule.
+    {
+      const sanitizerError = validateNodeNameSanitizerSettings(filteredSettings);
+      if (sanitizerError) {
+        return fail(res, 400, 'INVALID_NODE_NAME_SANITIZER_SETTING', sanitizerError);
+      }
+    }
+
     // Reliable PKI (#5691). An unknown mode would read as 'off' — reject it so
     // a client bug is visible instead of silently disabling the feature.
     if ('reliablePkiMode' in filteredSettings && !parseReliablePkiMode(filteredSettings.reliablePkiMode)) {
@@ -870,6 +893,26 @@ router.post('/', requirePermission('settings', 'write', { sourceIdFrom: 'query' 
       filteredSettings[CHART_Y_RANGE_SETTING] = JSON.stringify(normalizeChartYRangeMap(parsed));
     }
 
+    // Issue #6571: walkabout hex map SNR band edges, "strong,medium,weak" dB.
+    // Blank resets to the defaults. Otherwise three numbers, in range, strictly
+    // descending; stored normalized.
+    if (WALKABOUT_SNR_BANDS_SETTING in filteredSettings) {
+      const raw = String(filteredSettings[WALKABOUT_SNR_BANDS_SETTING] ?? '').trim();
+      if (raw !== '') {
+        const bands = parseWalkaboutSnrBandsText(raw);
+        const err = bands ? validateWalkaboutSnrBands(bands) : 'not_number';
+        if (!bands || err) {
+          const R = WALKABOUT_SNR_BAND_RANGE;
+          return fail(res, 400, 'INVALID_WALKABOUT_SNR_BANDS',
+            `${WALKABOUT_SNR_BANDS_SETTING} must be three numbers "strong,medium,weak" between ${R.min} and ${R.max} dB, strictly descending`,
+            { reason: err });
+        }
+        filteredSettings[WALKABOUT_SNR_BANDS_SETTING] = formatWalkaboutSnrBands(bands);
+      } else {
+        filteredSettings[WALKABOUT_SNR_BANDS_SETTING] = '';
+      }
+    }
+
     // Validate autoResponderTriggers JSON
     if ('autoResponderTriggers' in filteredSettings) {
       try {
@@ -894,6 +937,11 @@ router.post('/', requirePermission('settings', 'write', { sourceIdFrom: 'query' 
           }
           if (!Array.isArray(trigger.trigger) && typeof trigger.trigger !== 'string') {
             return res.status(400).json({ error: 'Trigger must be a string or array of strings' });
+          }
+
+          // Per-trigger switch (#6405). Optional; when present it must be a boolean.
+          if (trigger.enabled !== undefined && typeof trigger.enabled !== 'boolean') {
+            return fail(res, 400, 'INVALID_INPUT', 'enabled must be a boolean');
           }
 
           // Trigger syntax (#5924). Missing = 'pattern' (the DSL). A regex-mode
@@ -1461,6 +1509,15 @@ router.post('/', requirePermission('settings', 'write', { sourceIdFrom: 'query' 
       logger.debug(`🗺️ discardInvalidPositions set to ${enabled} — ingest gate updated`);
     }
 
+    if (NODE_NAME_SANITIZE_KEYS.some((key) => key in filteredSettings)) {
+      // Rebuild the cached rules; ingest never reads these settings per packet.
+      await reloadNodeNameSanitizer();
+    }
+
+    if (Object.values(PUBLIC_INSTANCE_SETTING_KEYS).some((key) => key in filteredSettings)) {
+      await reloadPublicInstanceConfig();
+    }
+
     if ('noIndexEnabled' in filteredSettings) {
       const enabled = parseNoIndexEnabled(filteredSettings.noIndexEnabled);
       callbacks.setNoIndexEnabled?.(enabled);
@@ -1794,6 +1851,10 @@ router.delete('/', requirePermission('settings', 'write'), async (req: Request, 
       await databaseService.settings.deleteGlobalAndSourceSettings(writable);
     }
     callbacks.setTracerouteInterval?.(0);
+    // #6382: the reset removed the anti-spam settings, so the filter goes off.
+    await reloadNodeNameSanitizer();
+    // #5156: the reset removed the public-instance settings, so the mode goes off.
+    await reloadPublicInstanceConfig();
     // #5245: the reset removed the stored default, so go back to Automatic.
     applyDefaultMeshtasticSource(
       sourceManagerRegistry,
@@ -1831,16 +1892,30 @@ router.delete('/', requirePermission('settings', 'write'), async (req: Request, 
 const perSourceSettings = (action: 'read' | 'write') =>
   requireSourcePermission('settings', action, { whenOmitted: 'primary' });
 
-router.post('/traceroute-interval', perSourceSettings('write'), (req, res) => {
+router.post('/traceroute-interval', perSourceSettings('write'), async (req, res) => {
   try {
     const { intervalMinutes } = req.body;
-    if (typeof intervalMinutes !== 'number' || intervalMinutes < 0 || intervalMinutes > 60) {
-      return fail(res, 400, 'INVALID_INTERVAL', 'Invalid interval. Must be between 0 and 60 minutes (0 = disabled).');
+    // 0 (off) or 3–60, the same set the Automation tab offers and the
+    // scheduler accepts at startup (applyManagerSettings).
+    const normalized = typeof intervalMinutes === 'number'
+      ? normalizeTracerouteIntervalMinutes(intervalMinutes)
+      : null;
+    if (normalized === null || normalized !== intervalMinutes) {
+      return fail(res, 400, 'INVALID_INTERVAL', 'Invalid interval. Must be 0 (disabled) or 3–60 minutes.');
+    }
+
+    // Save it for this source, the key applyManagerSettings reads at startup,
+    // so the value survives a restart (same row POST /api/settings writes).
+    const target = getSourceTarget(req);
+    if (target.sourceId) {
+      await databaseService.settings.setSourceSetting(target.sourceId, 'tracerouteIntervalMinutes', String(intervalMinutes));
+    } else {
+      await databaseService.settings.setSetting('tracerouteIntervalMinutes', String(intervalMinutes));
     }
 
     // Apply only to THIS source's own radio. A non-Meshtastic source has none;
     // re-arming the primary's scheduler would change its airtime (#5375).
-    getSourceTarget(req).manager?.setTracerouteInterval(intervalMinutes);
+    target.manager?.setTracerouteInterval(intervalMinutes);
     res.json({ success: true, intervalMinutes });
   } catch (error) {
     logger.error('Error setting traceroute interval:', error);
@@ -1848,14 +1923,22 @@ router.post('/traceroute-interval', perSourceSettings('write'), (req, res) => {
   }
 });
 
-router.post('/remote-localstats-interval', perSourceSettings('write'), (req, res) => {
+router.post('/remote-localstats-interval', perSourceSettings('write'), async (req, res) => {
   try {
     const { intervalMinutes } = req.body;
-    if (typeof intervalMinutes !== 'number' || intervalMinutes < 0 || intervalMinutes > 1440) {
-      return fail(res, 400, 'INVALID_INTERVAL', 'Invalid interval. Must be between 0 and 1440 minutes (0 = disabled).');
+    if (!Number.isInteger(intervalMinutes) || intervalMinutes < 0 || intervalMinutes > 1440) {
+      return fail(res, 400, 'INVALID_INTERVAL', 'Invalid interval. Must be a whole number between 0 and 1440 minutes (0 = disabled).');
+    }
+    // Save it for this source, the key applyManagerSettings reads at startup,
+    // so the value survives a restart (same row POST /api/settings writes).
+    const target = getSourceTarget(req);
+    if (target.sourceId) {
+      await databaseService.settings.setSourceSetting(target.sourceId, 'remoteLocalStatsIntervalMinutes', String(intervalMinutes));
+    } else {
+      await databaseService.settings.setSetting('remoteLocalStatsIntervalMinutes', String(intervalMinutes));
     }
     // Own radio only; never the primary's scheduler (#5375).
-    getSourceTarget(req).manager?.setRemoteLocalStatsInterval(intervalMinutes);
+    target.manager?.setRemoteLocalStatsInterval(intervalMinutes);
     res.json({ success: true, intervalMinutes });
   } catch (error) {
     logger.error('Error setting remote LocalStats interval:', error);
@@ -2318,24 +2401,17 @@ router.post('/time-sync-nodes', perSourceSettings('write'), async (req, res) => 
       intervalMinutes: intervalMinutes !== undefined ? Number(intervalMinutes) : undefined,
     }, sourceId);
 
-    // Update the meshtastic manager interval if connected
-    const timeSyncSourceId = sourceId;
+    // Read back the saved values (per-source with global fallback), so a
+    // request that sends only one of enabled / intervalMinutes uses the
+    // stored value for the other. A missing `enabled` used to read as false
+    // and turned Time Sync off on an interval-only save.
+    const updatedSettings = await databaseService.getTimeSyncFilterSettingsAsync(sourceId);
+
     // Own radio only; a non-Meshtastic source never re-arms the primary's
     // time-sync scheduler (#5375).
-    if (!timeSyncManager) {
-      // Settings are saved above; there is no local radio to apply them to.
-    } else if (intervalMinutes !== undefined) {
-      timeSyncManager.setTimeSyncInterval(enabled ? Number(intervalMinutes) : 0);
-    } else if (enabled !== undefined) {
-      // If only enabled/disabled changed, use existing interval (per-source with global fallback)
-      const intervalStr = await databaseService.settings.getSettingForSource(timeSyncSourceId ?? null, 'autoTimeSyncIntervalMinutes');
-      const parsed = intervalStr ? parseInt(intervalStr, 10) : NaN;
-      const currentInterval = isNaN(parsed) ? 15 : parsed;
-      timeSyncManager.setTimeSyncInterval(enabled ? currentInterval : 0);
+    if (timeSyncManager && (enabled !== undefined || intervalMinutes !== undefined)) {
+      timeSyncManager.setTimeSyncInterval(updatedSettings.enabled ? updatedSettings.intervalMinutes : 0);
     }
-
-    // Get the updated settings to return
-    const updatedSettings = await databaseService.getTimeSyncFilterSettingsAsync(sourceId);
 
     res.json({
       success: true,

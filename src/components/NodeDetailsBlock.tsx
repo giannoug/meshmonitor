@@ -19,16 +19,20 @@ import { MeshtasticContactShare } from './MeshtasticContactShare';
 import { NodeSkyView } from './gnss/NodeSkyView';
 import { Firmware28SilenceNotice } from './Firmware28SilenceNotice';
 import { ShowCoverageLink } from './Analysis/ShowCoverageLink';
+import { DirectRfSection } from './DirectRfSection';
 import { RemoteAdminLink } from './RemoteAdminLink';
 import { formatAircraftSummary } from '../utils/aircraftClassification';
 import { SignFlipNotice } from './SignFlipNotice';
 import FlightMatchLine from './FlightMatchLine';
+import { BatteryChemistrySelect } from './nodes/BatteryChemistrySelect';
+import { useBatteryEstimate } from '../hooks/useBatteryChemistry';
 import AircraftMarkNote from './AircraftMarkNote';
 import PkiExchangeStatusCard from './PkiExchangeStatusCard';
 import AssetTrackingSection from './AssetTrackingSection';
 import NodeNameHistory from './NodeNameHistory';
 import PositionEstimateRationaleBox from './PositionEstimateRationaleBox';
 import NodeChannelEditor from './NodeChannelEditor';
+import { usePublicInstanceView } from '../hooks/usePublicInstanceView';
 
 interface NodeDetailsBlockProps {
   node: DeviceInfo | null;
@@ -68,10 +72,13 @@ interface NodeDetailsBlockProps {
    * look) when omitted.
    */
   canOpenRemoteAdmin?: boolean;
+  /** Global `settings:write`: may change the node's battery chemistry (#6600). */
+  canEditBatteryChemistry?: boolean;
 }
 
-const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = '24', dateFormat = 'MM/DD/YYYY', canEditNotes = false, onSaveNotes, canEditChannel = false, onSaveChannel, sourceId, assetTracking, canOpenRemoteAdmin = false }) => {
+const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = '24', dateFormat = 'MM/DD/YYYY', canEditNotes = false, onSaveNotes, canEditChannel = false, onSaveChannel, sourceId, assetTracking, canOpenRemoteAdmin = false, canEditBatteryChemistry = false }) => {
   const { t } = useTranslation();
+  const publicView = usePublicInstanceView();
   const { channels } = useChannels();
   const { currentNodeId } = useDeviceConfig();
   const { nodeHopsCalculation, distanceUnit } = useSettings();
@@ -89,6 +96,9 @@ const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = 
   // #4110: the derived signal-trend badge fetches its own data (SignalTrendBadge).
   const nodeIdForTrend = node?.user?.id
     ?? (nodeNum != null ? `!${nodeNum.toString(16).padStart(8, '0')}` : null);
+
+  // #6600: a voltage-only node gets a percent estimated from its chemistry.
+  const batteryEstimate = useBatteryEstimate();
 
   useEffect(() => {
     localStorage.setItem('nodeDetailsCollapsed', isCollapsed.toString());
@@ -194,7 +204,7 @@ const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = 
    */
   const formatLastHeard = (lastHeard: number | undefined): string => {
     if (lastHeard === undefined || lastHeard === null) return 'N/A';
-    return formatRelativeTime(lastHeard * 1000, timeFormat, dateFormat, false);
+    return formatRelativeTime(lastHeard * 1000, timeFormat, dateFormat, false, { coarseHour: publicView.coarseTime });
   };
 
   /**
@@ -214,6 +224,8 @@ const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = 
   };
 
   const { deviceMetrics, snr, rssi, lastHeard, hopsAway, viaMqtt, isStoreForwardServer, user, firmwareVersion } = node;
+  const voltageOnly = deviceMetrics?.batteryLevel == null && deviceMetrics?.voltage != null;
+  const estimatedBattery = voltageOnly ? batteryEstimate(user?.id, deviceMetrics?.voltage) : null;
   const hwModel = user?.hwModel;
   const role = user?.role;
   const publicKey = user?.publicKey;
@@ -275,13 +287,19 @@ const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = 
           {(deviceMetrics?.batteryLevel !== undefined || deviceMetrics?.voltage !== undefined) && (
             <div className="node-detail-card">
               <div className="node-detail-label">{t('node_details.battery')}</div>
-              <div className={`node-detail-value ${getBatteryClass(deviceMetrics?.batteryLevel)}`}>
-                {formatBatteryLevel(deviceMetrics?.batteryLevel)}
+              <div className={`node-detail-value ${getBatteryClass(deviceMetrics?.batteryLevel ?? estimatedBattery ?? undefined)}`}>
+                {estimatedBattery != null ? (
+                  <span title={t('nodes.battery_estimated', 'Estimated from voltage and battery chemistry')}>~{estimatedBattery}%</span>
+                ) : formatBatteryLevel(deviceMetrics?.batteryLevel)}
                 {deviceMetrics?.voltage !== undefined && (
                   <span className="node-detail-secondary"> ({formatVoltage(deviceMetrics.voltage)})</span>
                 )}
               </div>
             </div>
+          )}
+
+          {voltageOnly && node.user?.id && (
+            <BatteryChemistrySelect nodeId={node.user.id} canEdit={canEditBatteryChemistry} />
           )}
 
           {/* Signal Quality - SNR */}
@@ -404,7 +422,7 @@ const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = 
                   title={t('node_details.position_updated_tooltip', 'When this node last reported its position (server receive time)')}
                 >
                   {t('node_details.position_updated', 'Updated {{when}}', {
-                    when: formatRelativeTime(node.positionTimestamp, timeFormat, dateFormat, false),
+                    when: formatRelativeTime(node.positionTimestamp, timeFormat, dateFormat, false, { coarseHour: publicView.coarseTime }),
                   })}
                 </span>
               )}
@@ -729,6 +747,10 @@ const NodeDetailsBlock: React.FC<NodeDetailsBlockProps> = ({ node, timeFormat = 
             dateFormat={dateFormat}
           />
         )}
+
+        {/* Direct RF (#6210): zero-hop RF receptions by this source's radio.
+            Renders nothing without a source or on an error. Sends nothing. */}
+        <DirectRfSection sourceId={sourceId} nodeKey={node.user?.id ?? null} timeFormat={timeFormat} dateFormat={dateFormat} />
 
         {/* Name history (#5862) — renders nothing until the node is renamed. */}
         <NodeNameHistory

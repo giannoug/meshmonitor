@@ -55,6 +55,7 @@ export * from './pkiExchangeState.js';
 export * from './mapMarkers.js';
 export * from './meshcoreHopSnr.js';
 export * from './meshcoreTraceRuns.js';
+export * from './meshcoreDmPathAttempts.js';
 // Node rename history (#5862)
 export * from './nodeNameHistory.js';
 export * from './mqttBrokerPresets.js';
@@ -64,10 +65,16 @@ export * from './meshcoreAdminSessions.js';
 
 // Coverage Report RF receptions (#5277 Phase 1 WP1)
 export * from './coverageReceptions.js';
+export * from './coverageImports.js';
 
 // Coverage Report saved surveys (global — no sourceId) (#5277 Phase 4b WP1)
 export * from './coverageSurveys.js';
+
+// Walkabout Coverage sessions/samples/receptions, per-source (#5891 Phase 1)
+export * from './coverageWalkabout.js';
 export * from './crossSourceLinks.js';
+// Direct RF Contacts daily rollup, per-source (#6210)
+export * from './directRfContacts.js';
 
 // Translation cache (global) + per-source message links (#5520)
 export * from './translations.js';
@@ -96,6 +103,8 @@ export * from './savedRegions.js';
 // Operator-hosted privacy documents (global — no sourceId) (#5156)
 export * from './privacyDocuments.js';
 export * from './solarNodeOverrides.js';
+export * from './batteryChemistryOverrides.js';
+export * from './solarIrradiance.js';
 
 // Tracked assets (global — no sourceId) (#5354)
 export * from './assetNodes.js';
@@ -115,9 +124,13 @@ export * from './autoFavoriteTargets.js';
 // Per-source PKI private keys for server-side DM decryption (issue #3441)
 export * from './sourcePkiKeys.js';
 
+// Per-source MQTT-native send identities (issue #4305)
+export * from './mqttNativeIdentities.js';
+
 // Per-source MeshCore Analyzer Observer signing keys (epic #4457)
 export * from './meshcoreObserverKeys.js';
 export * from './meshcoreObserverCredentials.js';
+export * from './scriptSecrets.js';
 
 // Per-source MeshCore Companion device identity private keys (issue #6195)
 export * from './meshcoreSourcePkiKeys.js';

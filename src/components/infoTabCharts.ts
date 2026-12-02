@@ -127,10 +127,11 @@ export function lastMessageTime(messages: MeshMessage[], channelMessages: { [key
 
 /** The most recently heard node (undefined name → `unknown`), or null with no nodes. */
 export function mostRecentlyHeardName(nodes: DeviceInfo[], unknown: string): string | null {
-  return nodes.length > 0 ?
-    nodes.reduce((prev, current) =>
-      (prev.lastHeard || 0) > (current.lastHeard || 0) ? prev : current
-    ).user?.longName || unknown : null;
+  if (nodes.length === 0) return null;
+  const latest = nodes.reduce((prev, current) =>
+    (prev.lastHeard || 0) > (current.lastHeard || 0) ? prev : current
+  );
+  return latest.user?.longName || latest.user?.shortName || unknown;
 }
 
 /**

@@ -34,10 +34,12 @@ import DashboardSidebar from '../components/Dashboard/DashboardSidebar';
 import { PasswordField } from '../components/shared/config/PasswordField';
 import DashboardMap from '../components/Dashboard/DashboardMap';
 import type { NodeSourceRef } from '../components/Dashboard/DashboardNodePopup';
+import { TopicRewriteList } from '../components/MQTT/TopicRewriteList';
 import HopLimitPolicyFields from '../components/MQTT/HopLimitPolicyFields';
 import { NumberInput } from '../components/common/NumberInput';
 import { NumberInputScope } from '../components/common/NumberInputScope';
 import { MqttDocsLinks } from '../components/MQTT/MqttDocsLinks';
+import { MeshCoreBrokerSourceForm } from '../components/MeshCore/MeshCoreBrokerSourceForm';
 import LoginModal from '../components/LoginModal';
 import UserMenu from '../components/UserMenu';
 import WorkspaceBanner from '../components/WorkspaceBanner/WorkspaceBanner';
@@ -50,7 +52,7 @@ import { MESHCORE_DEFAULT_TCP_PORT } from '../constants';
 import { useDefaultLandingRedirect } from '../hooks/useDefaultLandingRedirect';
 import '../styles/dashboard.css';
 import { UiIcon } from '../components/icons';
-import { connectSourceAndWait, useSourceForm } from '../workspace/devices/useSourceForm';
+import { connectSourceAndWait, useSourceForm, type BridgeRewriteDraft } from '../workspace/devices/useSourceForm';
 
 
 // ---------------------------------------------------------------------------
@@ -154,7 +156,7 @@ function DashboardInner() {
   const { editingSourceId, editingSource, secretPlaceholder, formError, formSaving, numbers: sourceFormNumbers } = sourceForm;
   const {
     formAutoConnect, formBrokerBridgeRewrites, formHeartbeat, formHeartbeatTouched, formHost, formMcDeviceType,
-    formMcMqttAutoConnect, formMcMqttBrokerUrl, formMcMqttPassword, formMcMqttRegion, formMcMqttRejectUnauthorized,
+    formMcBroker, formMcMqttAutoConnect, formMcMqttBrokerUrl, formMcMqttLocalKey, formMcMqttPassword, formMcMqttRegion, formMcMqttRejectUnauthorized,
     formMcMqttUsername, formMcSerialPort, formMcTcpHost, formMcTcpPort, formMcTransport, formMqttBridgeBrokerId,
     formMqttBridgePassword, formMqttBridgeSubscriptions, formMqttBridgeUrl, formMqttBridgeUsername,
     formMqttHopPolicy, formMqttLegacyHopNotice, formMqttListenPort, formMqttPassword, formMqttRootTopic,
@@ -162,7 +164,7 @@ function DashboardInner() {
     formRnsAutoConnect, formRnsBridgeUrl, formRnsConfigDir, formRnsMode, formRnsPeerHost, formRnsPeerPort,
     formRnsToken, formType, formVnAllowAdmin, formVnAllowPkiExport, formVnAllowPkiImport, formVnEnabled, formVnPort,
     setFormAutoConnect, setFormBrokerBridgeRewrites, setFormHeartbeat, setFormHeartbeatTouched, setFormHost,
-    setFormMcDeviceType, setFormMcMqttAutoConnect, setFormMcMqttBrokerUrl, setFormMcMqttPassword,
+    setFormMcBroker, setFormMcDeviceType, setFormMcMqttAutoConnect, setFormMcMqttLocalKey, setFormMcMqttBrokerUrl, setFormMcMqttPassword,
     setFormMcMqttRegion, setFormMcMqttRejectUnauthorized, setFormMcMqttUsername, setFormMcSerialPort,
     setFormMcTcpHost, setFormMcTcpPort, setFormMcTransport, setFormMqttBridgeBrokerId, setFormMqttBridgePassword,
     setFormMqttBridgeSubscriptions, setFormMqttBridgeUrl, setFormMqttBridgeUsername, setFormMqttHopPolicy,
@@ -212,7 +214,7 @@ function DashboardInner() {
   // here to gate the request). Unified pulls every source; single-source pulls
   // just the selected one. The hook itself drops non-MeshCore sources, whose
   // requests the server answers with 404.
-  const { showNeighborInfo, unreadIndicatorEnabled, setUnreadIndicatorEnabled } = useMapContext();
+  const { showNeighborInfo, unreadIndicatorEnabled, setUnreadIndicatorEnabled, unreadIncludeReplies, setUnreadIncludeReplies } = useMapContext();
   // #5124. `enabled: false` means the query never runs, so switching the badge
   // off stops the polling too rather than merely hiding the answer.
   const { data: unreadBySourceData } = useUnreadBySource({
@@ -221,10 +223,11 @@ function DashboardInner() {
     // `appBasename` every other query hook is handed.
     baseUrl: appBasename,
     enabled: isAuthenticated && unreadIndicatorEnabled,
+    includeReplies: unreadIncludeReplies,
   });
 
   // #5197: same basename for the same reason as the query above.
-  const markAllDmsRead = useMarkAllDmsRead({ baseUrl: appBasename });
+  const markAllDmsRead = useMarkAllDmsRead({ baseUrl: appBasename, includeReplies: unreadIncludeReplies });
   const neighborSourceIds = isUnifiedSelected
     ? sourceIds
     : (selectedSourceId && selectedSourceId !== UNIFIED_SOURCE_ID ? [selectedSourceId] : []);
@@ -534,6 +537,8 @@ function DashboardInner() {
           unreadBySource={unreadIndicatorEnabled ? unreadBySourceData?.sources : undefined}
           unreadIndicatorEnabled={unreadIndicatorEnabled}
           onToggleUnreadIndicator={setUnreadIndicatorEnabled}
+          unreadIncludeReplies={unreadIncludeReplies}
+          onToggleUnreadIncludeReplies={setUnreadIncludeReplies}
           onMarkAllDmsRead={() => markAllDmsRead.mutate()}
           markAllDmsReadPending={markAllDmsRead.isPending}
           mobileOpen={mobileSidebarOpen}
@@ -647,6 +652,7 @@ function DashboardInner() {
                         | 'meshtastic_tcp'
                         | 'meshcore'
                         | 'meshcore_mqtt'
+                        | 'meshcore_mqtt_broker'
                         | 'mqtt_broker'
                         | 'mqtt_bridge'
                         | 'reticulum',
@@ -656,6 +662,7 @@ function DashboardInner() {
                   <option value="meshtastic_tcp">{t('source.form.type_meshtastic', 'Meshtastic (TCP)')}</option>
                   <option value="meshcore">{t('source.form.type_meshcore', 'MeshCore')}</option>
                   <option value="meshcore_mqtt">{t('source.form.type_meshcore_mqtt', 'MeshCore MQTT ingest (read a region feed, no radio)')}</option>
+                  <option value="meshcore_mqtt_broker">{t('source.form.type_meshcore_mqtt_broker', 'MeshCore MQTT broker (observers connect here, no radio)')}</option>
                   <option value="mqtt_broker">{t('source.form.type_mqtt_broker', 'Embedded MQTT Broker (devices connect here)')}</option>
                   <option value="mqtt_bridge">{t('source.form.type_mqtt_bridge', 'MQTT Bridge (forward to/from an upstream broker)')}</option>
                   <option value="reticulum">{t('source.form.type_reticulum', 'Reticulum')}</option>
@@ -743,25 +750,19 @@ function DashboardInner() {
                       </span>
                       <p style={{ fontSize: 11, color: 'var(--color-text-subtle)', margin: '4px 0 8px' }}>
                         {t(
-                          'source.form.bridge_topic_rewrites_help',
-                          'For each bridge attached to this broker, replace a literal topic prefix on inbound (downlink) or outbound (uplink) messages. Leave both From and To empty to disable that direction.',
+                          'source.form.bridge_topic_rewrites_help_list',
+                          'For each bridge attached to this broker, replace a literal topic prefix on inbound (downlink) or outbound (uplink) messages. Add a rule per prefix; remove every rule to turn a direction off. Uplink fan-out is set on the bridge settings page.',
                         )}
                       </p>
                       {attachedBridges.map((bridge) => {
-                        const rw = formBrokerBridgeRewrites[bridge.id] ?? {
-                          downlinkFrom: '',
-                          downlinkTo: '',
-                          uplinkFrom: '',
-                          uplinkTo: '',
-                        };
-                        const patch = (next: Partial<typeof rw>) => {
+                        const rw = formBrokerBridgeRewrites[bridge.id] ?? { downlink: [], uplink: [] };
+                        const patch = (next: Partial<BridgeRewriteDraft>) => {
                           setFormBrokerBridgeRewrites((prev) => ({
                             ...prev,
                             [bridge.id]: { ...rw, ...next },
                           }));
                         };
-                        const hasAny =
-                          rw.downlinkFrom || rw.downlinkTo || rw.uplinkFrom || rw.uplinkTo;
+                        const hasAny = rw.downlink.length > 0 || rw.uplink.length > 0;
                         return (
                           <details
                             key={bridge.id}
@@ -782,49 +783,22 @@ function DashboardInner() {
                                 </span>
                               )}
                             </summary>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
-                              <div>
-                                <span style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--color-text-subtle)' }}>
-                                  {t('source.form.bridge_topic_rewrites_downlink', 'Downlink (to local broker)')}
-                                </span>
-                                <input
-                                  type="text"
-                                  className="dashboard-form-input"
-                                  placeholder={t('source.form.bridge_topic_rewrites_from', 'From prefix') as string}
-                                  value={rw.downlinkFrom}
-                                  onChange={(e) => patch({ downlinkFrom: e.target.value })}
-                                  style={{ marginTop: 4 }}
-                                />
-                                <input
-                                  type="text"
-                                  className="dashboard-form-input"
-                                  placeholder={t('source.form.bridge_topic_rewrites_to', 'To prefix') as string}
-                                  value={rw.downlinkTo}
-                                  onChange={(e) => patch({ downlinkTo: e.target.value })}
-                                  style={{ marginTop: 4 }}
-                                />
-                              </div>
-                              <div>
-                                <span style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--color-text-subtle)' }}>
-                                  {t('source.form.bridge_topic_rewrites_uplink', 'Uplink (to upstream)')}
-                                </span>
-                                <input
-                                  type="text"
-                                  className="dashboard-form-input"
-                                  placeholder={t('source.form.bridge_topic_rewrites_from', 'From prefix') as string}
-                                  value={rw.uplinkFrom}
-                                  onChange={(e) => patch({ uplinkFrom: e.target.value })}
-                                  style={{ marginTop: 4 }}
-                                />
-                                <input
-                                  type="text"
-                                  className="dashboard-form-input"
-                                  placeholder={t('source.form.bridge_topic_rewrites_to', 'To prefix') as string}
-                                  value={rw.uplinkTo}
-                                  onChange={(e) => patch({ uplinkTo: e.target.value })}
-                                  style={{ marginTop: 4 }}
-                                />
-                              </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
+                              <TopicRewriteList
+                                title={t('source.form.bridge_topic_rewrites_downlink', 'Downlink (to local broker)')}
+                                rows={rw.downlink}
+                                onChange={(rows) => patch({ downlink: rows })}
+                                fromPlaceholder={t('source.form.bridge_topic_rewrites_from', 'From prefix') as string}
+                                toPlaceholder={t('source.form.bridge_topic_rewrites_to', 'To prefix') as string}
+                              />
+                              <TopicRewriteList
+                                title={t('source.form.bridge_topic_rewrites_uplink', 'Uplink (to upstream)')}
+                                rows={rw.uplink}
+                                onChange={(rows) => patch({ uplink: rows })}
+                                fromPlaceholder={t('source.form.bridge_topic_rewrites_from', 'From prefix') as string}
+                                toPlaceholder={t('source.form.bridge_topic_rewrites_to', 'To prefix') as string}
+                                markPrimary={(bridge.config as { uplinkRewriteFanOut?: unknown } | undefined)?.uplinkRewriteFanOut !== true}
+                              />
                             </div>
                           </details>
                         );
@@ -854,7 +828,7 @@ function DashboardInner() {
                   <span style={{ fontSize: 11, color: 'var(--color-text-subtle)', marginTop: 4 }}>
                     {t(
                       'source.form.mqtt_bridge_broker_help',
-                      'With a parent broker, the bridge also republishes upstream traffic to local devices and forwards their packets upstream. Without one, it runs as a pure MQTT client — useful for monitoring or as a client-proxy target for a Meshtastic source.',
+                      'With a parent broker, the bridge also republishes upstream traffic to local devices and forwards their packets upstream. Without one, it runs as a pure MQTT client — useful for monitoring or as a client-proxy target for a Meshtastic source. With no parent broker and no linked node, nothing it receives reaches your nodes or the air, and its card reads Monitor only.',
                     )}
                   </span>
                 </label>
@@ -1027,7 +1001,7 @@ function DashboardInner() {
                       // New source, field untouched: the Repeater probe stays
                       // off until the user sets it (#5563).
                       if (!editingSourceId && !formHeartbeatTouched) {
-                        setFormHeartbeat(next === 'repeater' ? '0' : '30');
+                        setFormHeartbeat(next === 'repeater' ? '0' : '60');
                       }
                     }}
                   >
@@ -1048,7 +1022,7 @@ function DashboardInner() {
                     placeholder="0"
                   />
                   <p style={{ fontSize: 11, color: 'var(--color-text-subtle)', margin: '4px 0 0' }}>
-                    {t('meshcore.form.heartbeat_help', 'Seconds between health probes (0 = disabled). After three failed probes the source reconnects on its own, with backoff. Works for Companion and Repeater devices. The probe stays on the local link and sends nothing over the radio.')}
+                    {t('meshcore.form.heartbeat_help', 'Seconds between health probes (0 = disabled). New Companion sources start at 60. After three failed probes the source reconnects on its own, with backoff. Works for Companion and Repeater devices. The probe stays on the local link and sends nothing over the radio.')}
                   </p>
                 </label>
 
@@ -1151,6 +1125,13 @@ function DashboardInner() {
                   </div>
                 </fieldset>
               </>
+            ) : formType === 'meshcore_mqtt_broker' ? (
+              <MeshCoreBrokerSourceForm
+                value={formMcBroker}
+                onChange={setFormMcBroker}
+                sourceId={editingSourceId}
+                secretPlaceholder={secretPlaceholder}
+              />
             ) : formType === 'meshcore_mqtt' ? (
               <>
                 <div className="dashboard-form-help" style={{ marginBottom: '0.75rem' }}>
@@ -1257,6 +1238,24 @@ function DashboardInner() {
                     onChange={(e) => setFormMcMqttAutoConnect(e.target.checked)}
                   />
                   <span>{t('source.form.auto_connect', 'Connect automatically on startup')}</span>
+                </label>
+
+                <label className="dashboard-form-field">
+                  <span className="dashboard-form-label">{t('source.form.mc_local_observer', 'My node (optional)')}</span>
+                  <input
+                    className="dashboard-form-input"
+                    type="text"
+                    value={formMcMqttLocalKey}
+                    onChange={(e) => setFormMcMqttLocalKey(e.target.value)}
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                  <span className="dashboard-form-help">
+                    {t(
+                      'source.form.mc_local_observer_help',
+                      "Public key of the observer that is your own node. It is marked as \"My node\" on the dashboard map and this source's pages. Display only: nothing is sent to it.",
+                    )}
+                  </span>
                 </label>
               </>
             ) : formType === 'reticulum' ? (

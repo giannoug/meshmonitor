@@ -165,7 +165,8 @@ const LPP_TYPE_NAMES: Record<number, { type: string; unit?: string }> = {
   125: { type: 'concentration', unit: 'ppm' },
   128: { type: 'power', unit: 'W' },
   130: { type: 'distance', unit: 'm' },
-  131: { type: 'energy', unit: 'Wh' },
+  // LPP energy is u32 in 0.001 kWh steps; parseCayenneLpp divides by 1000, so kWh.
+  131: { type: 'energy', unit: 'kWh' },
   133: { type: 'time', unit: 's' },
 };
 
@@ -457,6 +458,12 @@ export class MeshCoreRemoteTelemetryScheduler {
       return;
     }
 
+    // A manual action is queued for the next slot (#6493): give way.
+    if (manager.hasManualMeshReservation()) {
+      logger.debug(`[MeshCoreRemoteTelem:${manager.sourceId}] Skipping - manual action waiting for the slot`);
+      return;
+    }
+
     const nodes = await this.database.meshcore.getTelemetryEnabledNodes(manager.sourceId);
     if (nodes.length === 0) return;
 
@@ -476,8 +483,11 @@ export class MeshCoreRemoteTelemetryScheduler {
     // also bumps its own `lastMeshTxAt` inside `requestRemoteTelemetry`
     // on success; we pre-bump here so the per-source 60s gate applies
     // regardless of which sub-call returns first.
+    // Claim the slot atomically BEFORE marking: a reservation may have
+    // appeared during the awaits above, and a skipped tick must change
+    // neither rotation nor the stored request time (#6493).
+    if (!manager.tryClaimMeshTxSlot(now, this.minIntervalMs)) return;
     await this.database.meshcore.markTelemetryRequested(manager.sourceId, target.publicKey, now);
-    manager.recordMeshTx(now);
 
     // For repeater-like targets, request both the status blob and LPP;
     // companions only ship LPP. Throttle/stamp bookkeeping is owned here
@@ -564,7 +574,7 @@ export class MeshCoreRemoteTelemetryScheduler {
    */
   async requestTelemetryForNode(
     manager: MeshCoreManager,
-    target: Pick<DbMeshCoreNode, 'publicKey'> & { advType?: number | null },
+    target: Pick<DbMeshCoreNode, 'publicKey'> & { advType?: number | null; name?: string | null },
     opts: { includeStatus: boolean; includeLpp: boolean },
   ): Promise<{ written: number; sources: string[] }> {
     const isRepeaterLike =
@@ -766,7 +776,13 @@ export class MeshCoreRemoteTelemetryScheduler {
       for (const row of rows) {
         const telemetryType =
           row.telemetryType === `${MC_TELEMETRY_PREFIX}status_battery_volts` ? 'voltage' : row.telemetryType;
-        dataEventEmitter.emitTelemetry(Number(row.nodeNum), { ...row, telemetryType }, manager.sourceId, {});
+        // #6397: the row's nodeNum is a hash of the key, so carry the contact's
+        // identity too, or the automation cannot say which node it fired for.
+        dataEventEmitter.emitTelemetry(Number(row.nodeNum), { ...row, telemetryType }, manager.sourceId, {
+          meshcorePublicKey: target.publicKey,
+          meshcoreName: target.name ?? null,
+          meshcoreAdvType: target.advType ?? null,
+        });
       }
       logger.debug(
         `[MeshCoreRemoteTelem:${manager.sourceId}] Wrote ${rows.length} telemetry rows for ${keyShort}… (${sources.join(', ')})`,

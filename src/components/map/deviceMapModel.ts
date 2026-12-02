@@ -12,6 +12,8 @@ import type { EnrichedNeighborInfo } from '../../contexts/MapContext';
 import { isNodeComplete, resolveMapEndpoint } from '../../utils/nodeHelpers';
 import { nodePassesTransportFilter } from '../../utils/nodeTransport';
 import { hasAccuracyCell, precisionCellBounds } from '../../utils/precisionOffset';
+import { isRepeaterClassNode } from '../../utils/nodeTypeCategory';
+import { viewerPrecisionBits } from '../../utils/publicInstanceMode';
 import { isAgedOutAircraft } from './agedOutAircraft';
 import { computeNeighborLinkStyle } from './DeviceMapLayers';
 import type { AccuracyRegionDescriptor } from './layers/AccuracyRegionsLayer';
@@ -32,6 +34,8 @@ export interface NodeOverlayFilter {
   showIncompleteNodes: boolean;
   /** When a traceroute is active, only its nodes are drawn. */
   tracerouteNodeNums?: Set<number> | null;
+  /** Public instance view: positions are drawn at the coarse public precision. */
+  publicViewActive?: boolean;
 }
 
 export interface MapNodeFilter extends NodeOverlayFilter {
@@ -40,6 +44,9 @@ export interface MapNodeFilter extends NodeOverlayFilter {
   /** Epoch seconds: markers last heard before this are hidden (favourites excepted). */
   mapAgeCutoffSeconds: number;
   aircraftDisplayMode: AircraftDisplayMode;
+  /** Repeaters only (#5891): hide every non-repeater except the local node. */
+  showRepeatersOnly?: boolean;
+  currentNodeId?: string | null;
 }
 
 const passesOverlayFilter = (node: DeviceInfo, f: NodeOverlayFilter): boolean =>
@@ -67,6 +74,8 @@ export function passesMapFilters(node: DeviceInfo, f: MapNodeFilter): boolean {
   // Likely-aircraft Hide (#5364/#5365 Phase 1 WP4): suppress the marker,
   // except a favourite is never hidden by this toggle.
   if (f.aircraftDisplayMode === 'hide' && node.likelyAircraft === true && !node.isFavorite) return false;
+  // Repeaters only (#5891): the local node stays; favourites do not.
+  if (f.showRepeatersOnly && node.user?.id !== f.currentNodeId && !isRepeaterClassNode(node)) return false;
   return true;
 }
 
@@ -92,13 +101,14 @@ export function buildAccuracyRegions(
   f: NodeOverlayFilter,
   hopColor: (node: DeviceInfo) => string,
 ): AccuracyRegionDescriptor[] {
+  const coarse = !!f.publicViewActive;
   return nodes
-    .filter((node) => hasAccuracyCell(node.positionPrecisionBits, node.positionIsOverride) && passesOverlayFilter(node, f))
+    .filter((node) => hasAccuracyCell(viewerPrecisionBits(node.positionPrecisionBits, coarse), !coarse && node.positionIsOverride) && passesOverlayFilter(node, f))
     .map((node) => {
       const color = hopColor(node);
       return {
         key: `accuracy-${node.nodeNum}`,
-        bounds: precisionCellBounds(node.position!.latitude, node.position!.longitude, node.positionPrecisionBits as number),
+        bounds: precisionCellBounds(node.position!.latitude, node.position!.longitude, viewerPrecisionBits(node.positionPrecisionBits, coarse) as number),
         pathOptions: { color, fillColor: color, fillOpacity: 0.08, opacity: 0.5, weight: 1 },
       };
     });

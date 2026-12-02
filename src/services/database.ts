@@ -5,6 +5,7 @@ import { calculateDistance } from '../utils/distance.js';
 import { compileUserRegex } from '../utils/safeRegex.js';
 import { isNodeComplete } from '../utils/nodeHelpers.js';
 import { logger } from '../utils/logger.js';
+import { isGatedMeshtasticNewNodeSourceType } from '../utils/newNodeAlertLimits.js';
 import { trackBackgroundTask } from '../utils/backgroundTasks.js';
 import { getEnvironmentConfig } from '../server/config/environment.js';
 
@@ -18,9 +19,14 @@ import {
 } from '../db/migrationLedger.js';
 import { validateThemeDefinition as validateTheme } from '../utils/themeValidation.js';
 import { isSourceyResource } from '../types/permission.js';
-import { computeAveragingIntervalMinutes } from '../utils/telemetryAveraging.js';
+import {
+  computeAveragingIntervalMinutes,
+  computeDetailIntervalMinutes,
+  TELEMETRY_DETAIL_RAW_CAP,
+} from '../utils/telemetryAveraging.js';
 import { buildFavoriteRetentions } from '../utils/telemetryRetention.js';
 import type { TelemetryFavorite, AssetRetention } from '../db/repositories/telemetry.js';
+import { TELEMETRY_FUTURE_SKEW_MS } from '../db/repositories/telemetry.js';
 import { getTxTargetMaxAgeHours } from '../server/services/nodeDisplaySettings.js';
 import { classifyNodeTransport, type NodeTransportClass } from '../utils/nodeTransport.js';
 // Drizzle ORM imports for dual-database support
@@ -65,8 +71,10 @@ import {
   EstimatedPositionsRepository,
   AutoFavoriteTargetsRepository,
   SourcePkiKeysRepository,
+  MqttNativeIdentitiesRepository,
   MeshCoreObserverKeysRepository,
   MeshCoreObserverCredentialsRepository,
+  ScriptSecretsRepository,
   MeshCoreSourcePkiKeysRepository,
   MessageEventsRepository,
   MeshtasticHeardRepeatersRepository,
@@ -74,14 +82,18 @@ import {
   MapMarkersRepository,
   MeshCoreHopSnrRepository,
   MeshCoreTraceRunsRepository,
+  MeshCoreDmPathAttemptsRepository,
   NodeNameHistoryRepository,
   MeshCoreCliHistoryRepository,
   MqttBrokerPresetsRepository,
   MeshCoreAdminSessionsRepository,
   PasskeysRepository,
   CoverageReceptionsRepository,
+  CoverageImportsRepository,
   CrossSourceLinksRepository,
+  DirectRfContactsRepository,
   CoverageSurveysRepository,
+  CoverageWalkaboutRepository,
   TranslationsRepository,
   AircraftFlightMatchesRepository,
   MeshCoreFiltersRepository,
@@ -94,8 +106,9 @@ import {
   SavedRegionsRepository,
   PrivacyDocumentsRepository,
   SolarNodeOverridesRepository,
+  BatteryChemistryOverridesRepository,
   AssetNodesRepository,
-  SolarEstimatesRepository,
+  SolarIrradianceRepository,
   NewsCacheRepository,
   BackupHistoryRepository,
   AutoTracerouteRepository,
@@ -202,6 +215,7 @@ export interface DbNode {
   longitudeOverride?: number; // Override longitude
   altitudeOverride?: number; // Override altitude
   positionOverrideIsPrivate?: boolean; // Override privacy (false = public, true = private)
+  timezoneOverride?: string | null; // #6523: IANA Timezone Override; null = automatic
   hideFromMap?: boolean; // #3549: suppress this node's marker on maps only
   channelLocked?: boolean; // #5923: admin-pinned channel; traffic does not change it
   notes?: string; // #3921: free-text per-node MeshMonitor-local annotation
@@ -268,6 +282,8 @@ export interface DbMessage {
   viaMqtt?: boolean;
   /** Broadcast carried a verified XEdDSA signature (firmware 2.8+). */
   xeddsaSigned?: boolean;
+  /** Data.bitfield bit 2 (#6449): sender flagged this as sent by an automation. */
+  isAutomation?: boolean;
   /** `meshtastic.MeshPacket.AckProofStatus` number (#5279) from the settling ack/nak. */
   ackProofStatus?: number;
   /**
@@ -537,8 +553,15 @@ class DatabaseService {
   private cacheInitialized = false;
 
   // Track nodes that have already had their "new node" notification sent
-  // to avoid duplicate notifications when node data is updated incrementally
-  private newNodeNotifiedSet: Set<number> = new Set();
+  // to avoid duplicate notifications when node data is updated incrementally.
+  // nodeNum -> the sources that announced it, in announcement order (#5729):
+  // each source announces once, and the notification layer decides PER USER
+  // which source's announcement reaches them (the first they can read).
+  private newNodeAnnouncements: Map<number, string[]> = new Map();
+
+  private newNodeAnnounced(nodeNum: number, sourceId: string | undefined): boolean {
+    return this.newNodeAnnouncements.get(nodeNum)?.includes(sourceId ?? 'default') ?? false;
+  }
 
   // Ghost node suppression: nodeNum → expiresAt timestamp
   // Prevents resurrection of ghost nodes after reboot detection
@@ -651,8 +674,10 @@ class DatabaseService {
   public estimatedPositionsRepo: EstimatedPositionsRepository | null = null;
   public autoFavoriteTargetsRepo: AutoFavoriteTargetsRepository | null = null;
   public sourcePkiKeysRepo: SourcePkiKeysRepository | null = null;
+  public mqttNativeIdentitiesRepo: MqttNativeIdentitiesRepository | null = null;
   public meshcoreObserverKeysRepo: MeshCoreObserverKeysRepository | null = null;
   public meshcoreObserverCredentialsRepo: MeshCoreObserverCredentialsRepository | null = null;
+  public scriptSecretsRepo: ScriptSecretsRepository | null = null;
   public meshcoreSourcePkiKeysRepo: MeshCoreSourcePkiKeysRepository | null = null;
   public messageEventsRepo: MessageEventsRepository | null = null;
   public meshtasticHeardRepeatersRepo: MeshtasticHeardRepeatersRepository | null = null;
@@ -660,14 +685,18 @@ class DatabaseService {
   public mapMarkersRepo: MapMarkersRepository | null = null;
   public meshcoreHopSnrRepo: MeshCoreHopSnrRepository | null = null;
   public meshcoreTraceRunsRepo: MeshCoreTraceRunsRepository | null = null;
+  public meshcoreDmPathAttemptsRepo: MeshCoreDmPathAttemptsRepository | null = null;
   public nodeNameHistoryRepo: NodeNameHistoryRepository | null = null;
   public meshcoreCliHistoryRepo: MeshCoreCliHistoryRepository | null = null;
   public mqttBrokerPresetsRepo: MqttBrokerPresetsRepository | null = null;
   public meshcoreAdminSessionsRepo: MeshCoreAdminSessionsRepository | null = null;
   public passkeysRepo: PasskeysRepository | null = null;
   public coverageReceptionsRepo: CoverageReceptionsRepository | null = null;
+  public coverageImportsRepo: CoverageImportsRepository | null = null;
   public coverageSurveysRepo: CoverageSurveysRepository | null = null;
+  public coverageWalkaboutRepo: CoverageWalkaboutRepository | null = null;
   public crossSourceLinksRepo: CrossSourceLinksRepository | null = null;
+  public directRfContactsRepo: DirectRfContactsRepository | null = null;
   public translationsRepo: TranslationsRepository | null = null;
   public aircraftFlightMatchesRepo: AircraftFlightMatchesRepository | null = null;
   public meshcoreFiltersRepo: MeshCoreFiltersRepository | null = null;
@@ -680,8 +709,9 @@ class DatabaseService {
   public savedRegionsRepo: SavedRegionsRepository | null = null;
   public privacyDocumentsRepo: PrivacyDocumentsRepository | null = null;
   public solarNodeOverridesRepo: SolarNodeOverridesRepository | null = null;
+  public batteryChemistryOverridesRepo: BatteryChemistryOverridesRepository | null = null;
   public assetNodesRepo: AssetNodesRepository | null = null;
-  public solarEstimatesRepo: SolarEstimatesRepository | null = null;
+  public solarIrradianceRepo: SolarIrradianceRepository | null = null;
   public newsCacheRepo: NewsCacheRepository | null = null;
   public backupHistoryRepo: BackupHistoryRepository | null = null;
   public autoTracerouteRepo: AutoTracerouteRepository | null = null;
@@ -741,6 +771,11 @@ class DatabaseService {
     return this.sourcePkiKeysRepo;
   }
 
+  get mqttNativeIdentities(): MqttNativeIdentitiesRepository {
+    if (!this.mqttNativeIdentitiesRepo) throw new Error('Database not initialized');
+    return this.mqttNativeIdentitiesRepo;
+  }
+
   get meshcoreObserverKeys(): MeshCoreObserverKeysRepository {
     if (!this.meshcoreObserverKeysRepo) throw new Error('Database not initialized');
     return this.meshcoreObserverKeysRepo;
@@ -777,6 +812,11 @@ class DatabaseService {
   get meshcoreTraceRuns(): MeshCoreTraceRunsRepository {
     if (!this.meshcoreTraceRunsRepo) throw new Error('Database not initialized');
     return this.meshcoreTraceRunsRepo;
+  }
+
+  get meshcoreDmPathAttempts(): MeshCoreDmPathAttemptsRepository {
+    if (!this.meshcoreDmPathAttemptsRepo) throw new Error('Database not initialized');
+    return this.meshcoreDmPathAttemptsRepo;
   }
 
   get meshcoreHopSnr(): MeshCoreHopSnrRepository {
@@ -817,9 +857,25 @@ class DatabaseService {
     return this.coverageReceptionsRepo;
   }
 
+  /** Imported Coverage Report files (#5891 P3). */
+  get coverageImports(): CoverageImportsRepository {
+    if (!this.coverageImportsRepo) throw new Error('Database not initialized');
+    return this.coverageImportsRepo;
+  }
+
   get crossSourceLinks(): CrossSourceLinksRepository {
     if (!this.crossSourceLinksRepo) throw new Error('Database not initialized');
     return this.crossSourceLinksRepo;
+  }
+
+  get directRfContacts(): DirectRfContactsRepository {
+    if (!this.directRfContactsRepo) throw new Error('Database not initialized');
+    return this.directRfContactsRepo;
+  }
+
+  get coverageWalkabout(): CoverageWalkaboutRepository {
+    if (!this.coverageWalkaboutRepo) throw new Error('Database not initialized');
+    return this.coverageWalkaboutRepo;
   }
 
   get coverageSurveys(): CoverageSurveysRepository {
@@ -851,6 +907,11 @@ class DatabaseService {
   get meshcoreObserverCredentials(): MeshCoreObserverCredentialsRepository {
     if (!this.meshcoreObserverCredentialsRepo) throw new Error('Database not initialized');
     return this.meshcoreObserverCredentialsRepo;
+  }
+
+  get scriptSecrets(): ScriptSecretsRepository {
+    if (!this.scriptSecretsRepo) throw new Error('Database not initialized');
+    return this.scriptSecretsRepo;
   }
 
   get deadDrop(): DeadDropRepository {
@@ -889,15 +950,20 @@ class DatabaseService {
     return this.solarNodeOverridesRepo;
   }
 
+  get batteryChemistryOverrides(): BatteryChemistryOverridesRepository {
+    if (!this.batteryChemistryOverridesRepo) throw new Error('Database not initialized');
+    return this.batteryChemistryOverridesRepo;
+  }
+
   /** Tracked-asset flag + retention per physical node (#5354). Global — not source-scoped. */
   get assetNodes(): AssetNodesRepository {
     if (!this.assetNodesRepo) throw new Error('Database not initialized');
     return this.assetNodesRepo;
   }
 
-  get solarEstimates(): SolarEstimatesRepository {
-    if (!this.solarEstimatesRepo) throw new Error('Database not initialized');
-    return this.solarEstimatesRepo;
+  get solarIrradiance(): SolarIrradianceRepository {
+    if (!this.solarIrradianceRepo) throw new Error('Database not initialized');
+    return this.solarIrradianceRepo;
   }
 
   get newsCache(): NewsCacheRepository {
@@ -1305,8 +1371,10 @@ class DatabaseService {
       this.estimatedPositionsRepo = new EstimatedPositionsRepository(drizzleDb, this.drizzleDbType);
       this.autoFavoriteTargetsRepo = new AutoFavoriteTargetsRepository(drizzleDb, this.drizzleDbType);
       this.sourcePkiKeysRepo = new SourcePkiKeysRepository(drizzleDb, this.drizzleDbType);
+      this.mqttNativeIdentitiesRepo = new MqttNativeIdentitiesRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreObserverKeysRepo = new MeshCoreObserverKeysRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreObserverCredentialsRepo = new MeshCoreObserverCredentialsRepository(drizzleDb, this.drizzleDbType);
+      this.scriptSecretsRepo = new ScriptSecretsRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreSourcePkiKeysRepo = new MeshCoreSourcePkiKeysRepository(drizzleDb, this.drizzleDbType);
       this.messageEventsRepo = new MessageEventsRepository(drizzleDb, this.drizzleDbType);
       this.meshtasticHeardRepeatersRepo = new MeshtasticHeardRepeatersRepository(drizzleDb, this.drizzleDbType);
@@ -1314,14 +1382,18 @@ class DatabaseService {
       this.mapMarkersRepo = new MapMarkersRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreHopSnrRepo = new MeshCoreHopSnrRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreTraceRunsRepo = new MeshCoreTraceRunsRepository(drizzleDb, this.drizzleDbType);
+      this.meshcoreDmPathAttemptsRepo = new MeshCoreDmPathAttemptsRepository(drizzleDb, this.drizzleDbType);
       this.nodeNameHistoryRepo = new NodeNameHistoryRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreCliHistoryRepo = new MeshCoreCliHistoryRepository(drizzleDb, this.drizzleDbType);
       this.mqttBrokerPresetsRepo = new MqttBrokerPresetsRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreAdminSessionsRepo = new MeshCoreAdminSessionsRepository(drizzleDb, this.drizzleDbType);
       this.passkeysRepo = new PasskeysRepository(drizzleDb, this.drizzleDbType);
       this.coverageReceptionsRepo = new CoverageReceptionsRepository(drizzleDb, this.drizzleDbType);
+      this.coverageImportsRepo = new CoverageImportsRepository(drizzleDb, this.drizzleDbType);
       this.coverageSurveysRepo = new CoverageSurveysRepository(drizzleDb, this.drizzleDbType);
+      this.coverageWalkaboutRepo = new CoverageWalkaboutRepository(drizzleDb, this.drizzleDbType);
       this.crossSourceLinksRepo = new CrossSourceLinksRepository(drizzleDb, this.drizzleDbType);
+      this.directRfContactsRepo = new DirectRfContactsRepository(drizzleDb, this.drizzleDbType);
       this.translationsRepo = new TranslationsRepository(drizzleDb, this.drizzleDbType);
       this.aircraftFlightMatchesRepo = new AircraftFlightMatchesRepository(drizzleDb, this.drizzleDbType);
       this.meshcoreFiltersRepo = new MeshCoreFiltersRepository(drizzleDb, this.drizzleDbType);
@@ -1334,8 +1406,9 @@ class DatabaseService {
       this.savedRegionsRepo = new SavedRegionsRepository(drizzleDb, this.drizzleDbType);
       this.privacyDocumentsRepo = new PrivacyDocumentsRepository(drizzleDb, this.drizzleDbType);
       this.solarNodeOverridesRepo = new SolarNodeOverridesRepository(drizzleDb, this.drizzleDbType);
+      this.batteryChemistryOverridesRepo = new BatteryChemistryOverridesRepository(drizzleDb, this.drizzleDbType);
       this.assetNodesRepo = new AssetNodesRepository(drizzleDb, this.drizzleDbType);
-      this.solarEstimatesRepo = new SolarEstimatesRepository(drizzleDb, this.drizzleDbType);
+      this.solarIrradianceRepo = new SolarIrradianceRepository(drizzleDb, this.drizzleDbType);
       this.newsCacheRepo = new NewsCacheRepository(drizzleDb, this.drizzleDbType);
       this.backupHistoryRepo = new BackupHistoryRepository(drizzleDb, this.drizzleDbType);
       this.autoTracerouteRepo = new AutoTracerouteRepository(drizzleDb, this.drizzleDbType);
@@ -1755,7 +1828,8 @@ class DatabaseService {
   ): void {
     const nodeNum = nodeData.nodeNum;
     if (nodeNum === undefined || nodeNum === null || nodeNum === 4294967295) return;
-    if (this.newNodeNotifiedSet.has(nodeNum)) return;
+    const newNodeSourceId: string = sourceId ?? (nodeData as any).sourceId ?? (existingNode as any)?.sourceId ?? 'default';
+    if (this.newNodeAnnounced(nodeNum, newNodeSourceId)) return;
 
     // Only notify on the incomplete -> complete transition, never for a node
     // that was already complete before this upsert.
@@ -1770,14 +1844,48 @@ class DatabaseService {
     };
     if (!isNodeComplete(mergedNode)) return;
 
-    this.newNodeNotifiedSet.add(nodeNum);
-    const newNodeSourceId = sourceId ?? (nodeData as any).sourceId ?? (existingNode as any)?.sourceId ?? 'default';
+    // Record synchronously, before any await, so two sources completing the
+    // same node at once still get a definite order.
+    const announced = this.newNodeAnnouncements.get(nodeNum) ?? [];
+    const earlier = [...announced];
+    announced.push(newNodeSourceId);
+    this.newNodeAnnouncements.set(nodeNum, announced);
     trackBackgroundTask(import('../server/services/notificationService.js').then(async ({ notificationService }) => {
       let sourceName = newNodeSourceId;
+      let src: Awaited<ReturnType<typeof this.sources.getSource>> | null = null;
       try {
-        const src = await this.sources.getSource(newNodeSourceId);
+        src = await this.sources.getSource(newNodeSourceId);
         if (src?.name) sourceName = src.name;
-      } catch { /* fall back to id */ }
+      } catch { /* fall back to id; a failed lookup sends ungated, as before */ }
+      // #6341 P2: an MQTT feed hears a whole region, so its alerts learn for
+      // 48 h and then take at most 10 an hour. A TCP source stays ungated. The
+      // node stays announced, so a dropped alert never fires later.
+      let suppressedCount: number | undefined;
+      if (isGatedMeshtasticNewNodeSourceType(src?.type)) {
+        // Dynamic import: the gate module imports databaseService (a cycle).
+        // Use the exported singleton, never `new NewNodeAlertGate()`: its
+        // per-source chain is what serialises admit() across callers.
+        const { newNodeAlertGate } = await import('../server/services/newNodeAlertGate.js');
+        const verdict = await newNodeAlertGate.admit(newNodeSourceId);
+        if (!verdict.allow) return;
+        suppressedCount = verdict.suppressedSinceLast;
+      }
+      // Sources where this node was already known before THIS announcement
+      // (#5729, decision 5): those that announced earlier in this run, plus
+      // those whose row was already complete before this run started (a
+      // completion in this run would have announced). A source that
+      // announces after us is not one: it defers to us, not we to it.
+      let knownOnSourceIds: string[] = earlier;
+      try {
+        const announcedNow = this.newNodeAnnouncements.get(nodeNum) ?? [];
+        const rows = await this.nodes.getNodeIdentityAcrossSources(nodeNum);
+        const preExisting = rows
+          .filter(r => r.sourceId !== newNodeSourceId && !announcedNow.includes(r.sourceId) && isNodeComplete(r))
+          .map(r => r.sourceId);
+        knownOnSourceIds = [...new Set([...earlier, ...preExisting])];
+      } catch (err) {
+        logger.debug('Could not read the node on other sources for the new-node alert:', err);
+      }
       await notificationService.notifyNewNode(
         mergedNode.nodeId!,
         mergedNode.longName!,
@@ -1785,7 +1893,8 @@ class DatabaseService {
         mergedNode.hwModel ?? undefined,
         (nodeData.hopsAway ?? existingNode?.hopsAway) ?? undefined,
         newNodeSourceId,
-        sourceName
+        sourceName,
+        { nodeNum, knownOnSourceIds, suppressedCount },
       );
     }).catch(err => logger.error('Failed to send new node notification:', err)));
   }
@@ -1807,7 +1916,7 @@ class DatabaseService {
     // notification (not yet notified, not the broadcast address). Once a node
     // has been notified this short-circuits to a single Set lookup.
     const needsCheck = nodeNum !== undefined && nodeNum !== null &&
-      nodeNum !== 4294967295 && !this.newNodeNotifiedSet.has(nodeNum);
+      nodeNum !== 4294967295 && !this.newNodeAnnounced(nodeNum, sid);
     const existingNode = needsCheck ? await this.nodes.getNode(nodeNum!, sid) as unknown as DbNode | null : null;
 
     await this.nodes.upsertNode(nodeData, sid);
@@ -2033,6 +2142,7 @@ class DatabaseService {
       emoji: msg.emoji ?? undefined,
       viaMqtt: msg.viaMqtt ?? undefined,
       xeddsaSigned: msg.xeddsaSigned ?? undefined,
+      isAutomation: msg.isAutomation ?? undefined,
       ackProofStatus: msg.ackProofStatus ?? undefined,
       rxSnr: msg.rxSnr ?? undefined,
       rxRssi: msg.rxRssi ?? undefined,
@@ -2902,23 +3012,6 @@ class DatabaseService {
 
   async clearAssetNodeAsync(nodeNum: number): Promise<void> {
     return this.assetNodes.clearAsync(nodeNum);
-  }
-
-  // Solar Estimates methods
-  async upsertSolarEstimateAsync(timestamp: number, wattHours: number, fetchedAt: number): Promise<void> {
-    await this.solarEstimates.upsertSolarEstimate({
-      timestamp,
-      watt_hours: wattHours,
-      fetched_at: fetchedAt,
-    });
-  }
-
-  async getRecentSolarEstimatesAsync(limit: number = 100): Promise<Array<{ timestamp: number; watt_hours: number; fetched_at: number }>> {
-    return this.solarEstimates.getRecentSolarEstimates(limit);
-  }
-
-  async getSolarEstimatesInRangeAsync(startTimestamp: number, endTimestamp: number): Promise<Array<{ timestamp: number; watt_hours: number; fetched_at: number }>> {
-    return this.solarEstimates.getSolarEstimatesInRange(startTimestamp, endTimestamp);
   }
 
   isAutoTracerouteNodeFilterEnabled(): boolean {
@@ -4081,9 +4174,11 @@ class DatabaseService {
       if (this.coverageReceptionsRepo) {
         try {
           if (sourceId) {
-            await this.coverageReceptionsRepo.deleteForSource(sourceId);
+            // Imported rows (#5891 P3, Q6) are user data: purge keeps them.
+            // Source delete removes them via coverageImports.deleteForSource.
+            await this.coverageReceptionsRepo.deleteForSource(sourceId, { keepImported: true });
           } else {
-            await this.coverageReceptionsRepo.deleteAll();
+            await this.coverageReceptionsRepo.deleteAll({ keepImported: true });
           }
         } catch (err) {
           logger.error('Failed to purge coverage receptions during purge:', err);
@@ -4101,6 +4196,20 @@ class DatabaseService {
           }
         } catch (err) {
           logger.error('Failed to purge cross-source links during purge:', err);
+        }
+      }
+
+      // Direct RF Contacts (#6210): per-source reception history, cleared on
+      // a purge or a source delete like the coverage receptions above.
+      if (this.directRfContactsRepo) {
+        try {
+          if (sourceId) {
+            await this.directRfContactsRepo.deleteForSource(sourceId);
+          } else {
+            await this.directRfContactsRepo.deleteAll();
+          }
+        } catch (err) {
+          logger.error('Failed to purge direct RF contacts during purge:', err);
         }
       }
 
@@ -4243,13 +4352,11 @@ class DatabaseService {
 
 
   /**
-   * Async version of getLatestNeighborInfoPerNodeScoped — queries the repository
-   * for the latest neighbor info per node, then filters by sourceId when scoped.
+   * Latest neighbor info per (nodeNum, neighborNodeNum) pair. With `sourceId`,
+   * scoped to that source before the latest-per-pair pick.
    */
   async getLatestNeighborInfoPerNodeScopedAsync(sourceId?: string): Promise<DbNeighborInfo[]> {
-    const all = await this.neighbors.getLatestNeighborInfoPerNode();
-    if (!sourceId) return all as unknown as DbNeighborInfo[];
-    return (all as any[]).filter((ni: any) => ni.sourceId === sourceId) as unknown as DbNeighborInfo[];
+    return (await this.neighbors.getLatestNeighborInfoPerNode(sourceId)) as unknown as DbNeighborInfo[];
   }
 
   /**
@@ -4504,6 +4611,31 @@ class DatabaseService {
     }
 
     logger.debug(`📝 Node ${nodeNum}@${sourceId} notes updated (${notes.length} chars)`);
+  }
+
+  /**
+   * Set or clear (`null`) a Meshtastic node's Timezone Override (#6523).
+   * Returns false when the node has no row on this source.
+   */
+  async setNodeTimezoneOverrideAsync(nodeNum: number, sourceId: string, timeZone: string | null): Promise<boolean> {
+    if (!this.nodesRepo) {
+      throw new Error('Nodes repository is not initialized');
+    }
+    const updated = await this.nodesRepo.setNodeTimezoneOverride(nodeNum, sourceId, timeZone);
+    const cached = this.nodeCache.get(nodeNum, sourceId);
+    if (updated && cached) {
+      cached.timezoneOverride = timeZone;
+      cached.updatedAt = Date.now();
+    }
+    return updated;
+  }
+
+  /**
+   * Set or clear (`null`) a MeshCore node's Timezone Override (#6523).
+   * Returns false when the node has no row on this source.
+   */
+  async setMeshCoreNodeTimezoneOverrideAsync(sourceId: string, publicKey: string, timeZone: string | null): Promise<boolean> {
+    return this.meshcore.setNodeTimezoneOverride(sourceId, publicKey, timeZone);
   }
 
   /**
@@ -4861,6 +4993,11 @@ class DatabaseService {
     return this.notificationsRepo.getBatchUnreadDMCountsAsync(localNodeId, userId, sourceId);
   }
 
+  /** Unread channel replies/tapbacks to this source's own messages (#5254). */
+  async getUnreadOwnReplyRowsAsync(localNodeId: string, localNodeNum: number, userId: number | null, sourceId: string): Promise<Array<{ id: string; channel: number }>> {
+    return this.notifications.getUnreadOwnReplyRowsAsync(localNodeId, localNodeNum, userId, sourceId);
+  }
+
   /**
    * Oldest still-unread message timestamp per Meshtastic conversation, for the
    * unread divider / jump-to-first-unread entry scroll (issue #4607).
@@ -4982,8 +5119,8 @@ class DatabaseService {
     return 0;
   }
 
-  async getDistinctRelayNodesAsync(sourceId?: string): Promise<DbDistinctRelayNode[]> {
-    return this.packetLog.getDistinctRelayNodes(sourceId);
+  async getDistinctRelayNodesAsync(sourceId?: string, exclude?: number[] | 'all'): Promise<DbDistinctRelayNode[]> {
+    return this.packetLog.getDistinctRelayNodes(sourceId, exclude);
   }
 
   async updatePacketLogDecryptionAsync(
@@ -5461,6 +5598,7 @@ class DatabaseService {
         emoji: result.emoji ?? undefined,
         viaMqtt: result.viaMqtt ?? undefined,
         xeddsaSigned: result.xeddsaSigned ?? undefined,
+        isAutomation: result.isAutomation ?? undefined,
         ackProofStatus: result.ackProofStatus ?? undefined,
         rxSnr: result.rxSnr ?? undefined,
         rxRssi: result.rxRssi ?? undefined,
@@ -5945,6 +6083,7 @@ class DatabaseService {
     mapMaxAgeHours?: number | null;
     positionHistoryPointsOnly?: boolean;
       unreadIndicatorEnabled?: boolean;
+      unreadIncludeReplies?: boolean;
       spreadNodes?: boolean;
       /** Per-source coloured ring around node markers on Unified maps (#6125). */
       colorNodesBySource?: boolean;
@@ -6641,7 +6780,7 @@ class DatabaseService {
    * those telemetry types (an empty list returns nothing): the cross-source
    * dashboard asks only for favorited series (#5896).
    */
-  async getTelemetryByNodeAveragedAsync(nodeId: string, sinceTimestamp?: number, intervalMinutes?: number, maxHours?: number, sourceId?: string, types?: readonly string[]): Promise<DbTelemetry[]> {
+  async getTelemetryByNodeAveragedAsync(nodeId: string, sinceTimestamp?: number, intervalMinutes?: number, maxHours?: number, sourceId?: string, types?: readonly string[], untilTimestamp?: number): Promise<DbTelemetry[]> {
     if (!this.telemetryRepo) {
       return [];
     }
@@ -6658,7 +6797,8 @@ class DatabaseService {
         actualIntervalMinutes,
         maxHours,
         sourceId,
-        types
+        types,
+        untilTimestamp
       );
       return rows.map(t => this.normalizeBigInts(t));
     }
@@ -6669,9 +6809,53 @@ class DatabaseService {
       actualIntervalMinutes,
       maxHours,
       sourceId,
-      types
+      types,
+      untilTimestamp
     );
     return rows.map(t => this.normalizeBigInts(t));
+  }
+
+  /**
+   * Telemetry for one node between `startMs` and `endMs` (inclusive) for the
+   * per-panel detail view (#6598). With `types` named, each type is read raw
+   * when it holds at most TELEMETRY_DETAIL_RAW_CAP rows in the window;
+   * otherwise the window is averaged into buckets sized to land near
+   * TELEMETRY_DETAIL_TARGET_BUCKETS points. `bucketMinutes` is 0 for raw.
+   */
+  async getTelemetryWindowAsync(
+    nodeId: string,
+    startMs: number,
+    endMs: number,
+    sourceId: string,
+    types?: readonly string[]
+  ): Promise<{ rows: DbTelemetry[]; bucketMinutes: number }> {
+    if (!this.telemetryRepo) {
+      return { rows: [], bucketMinutes: 0 };
+    }
+    if (types && types.length > 0) {
+      const perType = await Promise.all(
+        types.map(type =>
+          this.telemetryRepo!.getTelemetryByNode(nodeId, TELEMETRY_DETAIL_RAW_CAP + 1, startMs, endMs + 1, 0, type, sourceId)
+        )
+      );
+      if (perType.every(rows => rows.length <= TELEMETRY_DETAIL_RAW_CAP)) {
+        // Same horizon guard as the averaged query (#3362).
+        const horizon = Date.now() + TELEMETRY_FUTURE_SKEW_MS;
+        const rows = perType.flat().filter(r => Number(r.timestamp) < horizon);
+        return { rows: rows.map(t => this.normalizeBigInts(t)), bucketMinutes: 0 };
+      }
+    }
+    const bucketMinutes = computeDetailIntervalMinutes(endMs - startMs);
+    const rows = await this.getTelemetryByNodeAveragedAsync(
+      nodeId,
+      startMs,
+      bucketMinutes,
+      (endMs - startMs) / 3_600_000,
+      sourceId,
+      types,
+      endMs
+    );
+    return { rows, bucketMinutes };
   }
 
   // Group 6: Ghost Nodes (in-memory, but async-compatible wrappers)

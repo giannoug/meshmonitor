@@ -1,15 +1,22 @@
-import React, { ReactNode, RefObject, useId, useMemo, useSyncExternalStore } from 'react';
+import React, { lazy, ReactNode, RefObject, Suspense, useCallback, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useComposeDraftStore, type ComposeDraftStore } from '../contexts/composeDraftStore';
 import { useAutoResizeTextarea } from '../hooks/useAutoResizeTextarea';
 import { useMentionAutocomplete } from '../hooks/useMentionAutocomplete';
 import MentionAutocomplete from './mentions/MentionAutocomplete';
 import { MessageEmojiButton } from './MessageEmojiButton';
+import ComposeInsertMenu from './ComposeInsertMenu';
+import type { ComposeInsertMenuItem } from './composeInsertMenuTypes';
+import { insertIntoTextarea } from '../utils/insertAtCaret';
 import { UiIcon } from './icons';
 import { getUtf8ByteLength, formatByteCount } from '../utils/text';
 import { applyHomoglyphOptimization } from '../utils/homoglyph';
 import type { MentionCandidate } from '../utils/mentions';
 import styles from './MessageComposeInput.module.css';
+
+// The image dialog (and the encoder behind it) loads on first use only, so the
+// main chunk gains the menu entry and this loader, nothing more (#6586).
+const McoImageComposeDialog = lazy(() => import('./McoImage/compose/McoImageComposeDialog'));
 
 interface MessageComposeInputProps {
   /** id for the mention suggestion list (unique per composer). */
@@ -43,6 +50,17 @@ interface MessageComposeInputProps {
   allowNewlines?: boolean;
   /** Default true. False: no byte counter (a protocol with no per-message byte budget, LXMF). */
   showByteCounter?: boolean;
+  /**
+   * Entries for a + menu between the compose box and Send (#6370). Unset or
+   * empty: no + button. Inserted text counts toward `maxBytes` like typing.
+   */
+  insertMenuItems?: readonly ComposeInsertMenuItem[];
+  /**
+   * Byte limit of this conversation. Set: the + menu gains "Insert image",
+   * which opens the MCOimg dialog and, on choose, REPLACES the draft with the
+   * image text (an image must be the whole message). Unset: no entry (#6586).
+   */
+  imageByteLimit?: number;
 }
 
 /**
@@ -71,6 +89,8 @@ const MessageComposeInput: React.FC<MessageComposeInputProps> = ({
   sending = false,
   allowNewlines = true,
   showByteCounter = true,
+  insertMenuItems,
+  imageByteLimit,
 }) => {
   const { t } = useTranslation();
   const overLimitHintId = useId();
@@ -78,7 +98,23 @@ const MessageComposeInput: React.FC<MessageComposeInputProps> = ({
   const store = draftStore ?? contextStore;
   const draft = useSyncExternalStore(store.subscribe, store.get, store.get);
   const setDraft = store.set;
+  // Reads the store at call time: a + menu entry may hold this across a
+  // picker dialog while the user keeps typing.
+  const insertText = useCallback(
+    (text: string) => insertIntoTextarea(textareaRef.current, store.get, store.set, text, { pad: true }),
+    [textareaRef, store],
+  );
 
+  const [imageOpen, setImageOpen] = useState(false);
+  const closeImage = useCallback(() => setImageOpen(false), []);
+  const chooseImage = useCallback(
+    (text: string) => {
+      store.set(text);
+      setImageOpen(false);
+      textareaRef.current?.focus();
+    },
+    [store, textareaRef],
+  );
   useAutoResizeTextarea(textareaRef, draft);
 
   // #5276: `@` mention autocomplete over the nodes this source knows.
@@ -101,6 +137,23 @@ const MessageComposeInput: React.FC<MessageComposeInputProps> = ({
   );
   const overLimit = blockSendOverLimit && maxBytes !== undefined && byteLen > maxBytes;
   const inputDisabled = disabled || sending;
+  const menuItems = useMemo<readonly ComposeInsertMenuItem[]>(() => {
+    const base = insertMenuItems ?? [];
+    if (imageByteLimit === undefined) return base;
+    return [
+      ...base,
+      {
+        id: 'insert-image',
+        label: t('messages.insert_image', 'Insert image'),
+        icon: 'image',
+        // The + button itself is disabled with the composer; this keeps the
+        // entry honest if the menu was already open.
+        disabled: inputDisabled,
+        disabledReason: disabledTitle,
+        onSelect: () => setImageOpen(true),
+      },
+    ];
+  }, [insertMenuItems, imageByteLimit, inputDisabled, disabledTitle, t]);
 
   // Say why Send is off while the draft is over the limit, not just a red
   // counter (#4173 review L24).
@@ -141,6 +194,15 @@ const MessageComposeInput: React.FC<MessageComposeInputProps> = ({
           placeholder={placeholder}
           className="message-input"
           rows={1}
+          // #6629: with no autofill hints iOS Safari guessed this was a
+          // contact field and offered the user's first name in the
+          // QuickType bar instead of predictions; tapping it replaced the
+          // whole draft. Opt out of AutoFill and ask for normal typing aids.
+          name="message"
+          autoComplete="off"
+          autoCorrect="on"
+          spellCheck
+          enterKeyHint="send"
           autoCapitalize="sentences"
           disabled={inputDisabled}
           aria-busy={sending || undefined}
@@ -182,6 +244,25 @@ const MessageComposeInput: React.FC<MessageComposeInputProps> = ({
           </div>
         )}
       </div>
+      {menuItems.length > 0 && (
+        <ComposeInsertMenu
+          items={menuItems}
+          insert={insertText}
+          disabled={inputDisabled}
+          disabledTitle={disabledTitle}
+        />
+      )}
+      {imageByteLimit !== undefined && imageOpen && (
+        <Suspense fallback={null}>
+          <McoImageComposeDialog
+            open
+            limit={imageByteLimit}
+            draftNotEmpty={store.get().trim() !== ''}
+            onChoose={chooseImage}
+            onClose={closeImage}
+          />
+        </Suspense>
+      )}
       <MessageEmojiButton
         textareaRef={textareaRef}
         value={draft}

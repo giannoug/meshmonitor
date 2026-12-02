@@ -74,6 +74,10 @@ export interface SourceStatus {
    * connect clears it.
    */
   authStopped?: boolean;
+  /** MQTT bridge only: its mode (`bidirectional`, `publish_only`, `subscribe_only`). */
+  mode?: string;
+  /** Embedded MeshCore MQTT broker (#6197): observers connected right now. */
+  clientCount?: number;
   /**
    * MQTT bridge only: how many per-gateway publishers gave up the same way.
    * The bridge itself can still be connected.

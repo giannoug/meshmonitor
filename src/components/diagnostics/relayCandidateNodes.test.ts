@@ -10,7 +10,7 @@ describe('toRelayCandidateNodes', () => {
     ] as unknown as DeviceInfo[];
     expect(toRelayCandidateNodes(nodes, { [0xa1b2c301]: { avgRssi: -101, packetCount: 4, lastHeard: 1 } })).toEqual([
       { nodeNum: 0xa1b2c301, nodeId: '!a1b2c301', longName: 'Kifisia Rooftop', shortName: 'KFR', hopsAway: 2, role: 2, avgDirectRssi: -101, heardDirectly: true },
-      { nodeNum: 0xbeef, nodeId: '!0000beef', longName: `Node ${0xbeef}`, shortName: 'beef', hopsAway: undefined, role: undefined, avgDirectRssi: undefined, heardDirectly: false },
+      { nodeNum: 0xbeef, nodeId: '!0000beef', longName: '!0000beef', shortName: 'beef', hopsAway: undefined, role: undefined, avgDirectRssi: undefined, heardDirectly: false },
     ]);
   });
 });

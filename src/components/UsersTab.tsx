@@ -23,6 +23,7 @@ import {
   CHANNEL_TOOLTIP,
   NODES_TOOLTIP,
   channelIndex,
+  isChannelSlot,
   isMqttSourceType,
   isSourceRowShown,
   permissionsUrl,
@@ -530,6 +531,7 @@ const UsersTab: React.FC = () => {
     themes: 'Custom Themes',
     sources: 'Sources',
     channel_database: 'Channel Database',
+    remote_admin: t('users.remote_admin_permission', 'Remote Administration'),
   };
 
   const tooltipMap = PERMISSION_TOOLTIPS;
@@ -597,6 +599,17 @@ const UsersTab: React.FC = () => {
                   {selectedUser.username === 'anonymous' && (
                     <div style={{ marginTop: '4px', fontSize: '0.9em', color: 'var(--color-text-subtle)' }}>
                       <UiIcon name="info" /> {t('users.anonymous_hint')}
+                    </div>
+                  )}
+                  {selectedUser.username === 'anonymous' &&
+                    Object.entries(permissions).some(
+                      ([res, p]) => (isChannelSlot(res) || res === 'messages') && p?.write
+                    ) && (
+                    <div
+                      data-testid="anonymous-send-warning"
+                      style={{ marginTop: '4px', fontSize: '0.9em', color: 'var(--color-warning)' }}
+                    >
+                      <UiIcon name="alert" /> {t('users.anonymous_send_warning')}
                     </div>
                   )}
                 </div>
@@ -835,7 +848,7 @@ const UsersTab: React.FC = () => {
                 // Get label from translated map or format it
                 let label = resource.charAt(0).toUpperCase() + resource.slice(1);
 
-                if (resource.startsWith('channel_')) {
+                if (isChannelSlot(resource)) {
                   const channelNum = resource.split('_')[1];
                   const chName = channelNames.get(Number(channelNum));
                   const baseLabel = channelNum === '0' ? t('users.channel_primary') : t('users.channel_n', { n: channelNum });
@@ -844,7 +857,7 @@ const UsersTab: React.FC = () => {
                   label = labelMap[resource] || label;
                 }
 
-                const tooltip = resource.startsWith('channel_')
+                const tooltip = isChannelSlot(resource)
                   ? CHANNEL_TOOLTIP
                   : resource === 'nodes'
                   ? NODES_TOOLTIP
@@ -903,7 +916,7 @@ const UsersTab: React.FC = () => {
                             {t('users.connection_control_device', 'Control device')}
                           </label>
                         </>
-                      ) : resource.startsWith('channel_') ? (
+                      ) : isChannelSlot(resource) ? (
                         // Channel permissions use three checkboxes: viewOnMap, read, write
                         <>
                           <label>

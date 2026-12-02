@@ -23,7 +23,8 @@ interface SolarChartPoint {
 
 export interface SolarProductionPoint {
   timestamp: number;
-  wattHours: number;
+  /** Mean sunlight over the hour, W/m² */
+  wattsPerM2: number;
 }
 
 export interface SolarNode {
@@ -41,6 +42,8 @@ export interface SolarNode {
   insufficient_solar: boolean | null;
   /** True when the operator marked this node as solar (#3195). */
   manual_override?: boolean;
+  /** Hourly Open-Meteo sunlight at this node's cell; absent when not visible. */
+  solar_production?: SolarProductionPoint[];
 }
 
 export interface SolarNodesAnalysis {
@@ -48,7 +51,6 @@ export interface SolarNodesAnalysis {
   total_nodes_analyzed: number;
   solar_nodes_count: number;
   solar_nodes: SolarNode[];
-  solar_production: SolarProductionPoint[];
   avg_charging_hours_per_day: number | null;
   avg_discharge_hours_per_day: number | null;
   analyzed_nodes?: SolarPickerNode[];
@@ -57,8 +59,9 @@ export interface SolarNodesAnalysis {
 
 export interface ForecastDay {
   date: string;
-  forecast_wh: number;
-  avg_historical_wh: number;
+  /** Daily insolation, Wh/m² */
+  forecast_wh_m2: number;
+  avg_historical_wh_m2: number;
   pct_of_average: number;
   is_low: boolean;
 }
@@ -70,21 +73,22 @@ interface ForecastSimulationPoint {
   forecast_factor: number;
 }
 
-interface NodeSimulation {
+export interface NodeSimulation {
   node_num: number;
   node_name: string;
   metric_type: string;
   current_battery: number | null;
   min_simulated_battery: number;
   simulation: ForecastSimulationPoint[];
+  historical_days_analyzed: number;
+  avg_historical_daily_wh_m2: number;
+  forecast_days: ForecastDay[];
 }
 
 export interface SolarForecastAnalysis {
   lookback_days: number;
-  historical_days_analyzed: number;
-  avg_historical_daily_wh: number;
   low_output_warning: boolean;
-  forecast_days: ForecastDay[];
+  nodes_without_forecast: number;
   nodes_at_risk_count: number;
   nodes_at_risk: NodeSimulation[];
   solar_simulations: NodeSimulation[];
@@ -93,7 +97,7 @@ export interface SolarForecastAnalysis {
 /**
  * Solar Monitoring's data and actions (shared with the Workspace SolarPage,
  * #6365): the lookback, Run analysis / Run forecast (reads of stored
- * telemetry and forecast.solar estimates), and the manual solar
+ * telemetry and the Open-Meteo sunlight forecast), and the manual solar
  * classification (`settings:write`, a database write). Nothing here sends on
  * the mesh.
  */

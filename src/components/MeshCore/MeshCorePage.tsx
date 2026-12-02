@@ -26,6 +26,7 @@ import {
 } from '../../hooks/useMeshCoreFilters';
 import { useReadStateSync } from './hooks/useReadStateSync';
 import { MeshCoreStatusBar } from './MeshCoreStatusBar';
+import { PublicInstanceNotice } from '../PublicInstanceNotice';
 import { MeshCoreSubToolbar } from './MeshCoreSubToolbar';
 import { resolveMeshCoreView, useMeshCoreViewAccess, type MeshCoreView } from './meshCoreViewAccess';
 import { readSidebarPinned, useSidebarPin } from '../nav/useSidebarPin';
@@ -89,7 +90,7 @@ interface MeshCorePageProps {
 
 export const MeshCorePage: React.FC<MeshCorePageProps> = ({ baseUrl, sourceId, enabled, onStatusChange, view: viewProp, onViewChange, dmContact, dmRequest, dmDraft, mapNode }) => {
   const { t } = useTranslation();
-  const { authStatus } = useAuth();
+  const { authStatus, hasPermission } = useAuth();
   const isAdmin = authStatus?.user?.isAdmin ?? false;
   const meshCore = useMeshCore({ baseUrl, sourceId, enabled });
   const { status, nodes, contacts, messages, reactionResolutions, loading, hasLoadedOnce, error, actions } = meshCore;
@@ -280,6 +281,9 @@ export const MeshCorePage: React.FC<MeshCorePageProps> = ({ baseUrl, sourceId, e
         actions={actions}
         hideConnectionText={!!onStatusChange}
         receiveOnly={receiveOnly}
+        // #6524: advert/connect/disconnect routes need a signed-in user with
+        // `connection:write` on this source; hide the controls otherwise.
+        canControl={!!authStatus?.authenticated && hasPermission('connection', 'write', { sourceId })}
       />
 
       {error && (
@@ -290,6 +294,8 @@ export const MeshCorePage: React.FC<MeshCorePageProps> = ({ baseUrl, sourceId, e
           </button>
         </div>
       )}
+
+      {(view === 'channels' || view === 'dms' || view === 'rooms') && <PublicInstanceNotice />}
 
       {/* Shared with ReticulumPage: SourceNavLayout owns the nav + content
           row, including the phone flip that docks the nav as a bottom bar. */}
@@ -314,6 +320,8 @@ export const MeshCorePage: React.FC<MeshCorePageProps> = ({ baseUrl, sourceId, e
             contacts={contacts}
             ignoredKeys={hiddenKeys}
             onImportContact={actions.importContact}
+            // Contact-share tokens (#6370) need a Companion's contact list.
+            onImportContactToken={status?.deviceType === DEVICE_TYPE_COMPANION ? actions.importContactToken : undefined}
             onNavigateToDm={navigateToDm}
             onToggleFavorite={actions.setNodeFavorite}
             onDiscoverNodes={actions.discoverNodes}

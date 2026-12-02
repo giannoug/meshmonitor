@@ -71,7 +71,7 @@ describe('step 2: connection', () => {
     expect(within(dialog).getByLabelText('TCP Port')).toHaveValue(5000);
     fireEvent.click(within(dialog).getByText('Advanced · heartbeat, virtual node'));
     const heartbeat = within(dialog).getByLabelText('Heartbeat (seconds, 0 = off)');
-    expect(heartbeat).toHaveValue(30);
+    expect(heartbeat).toHaveValue(60);
     fireEvent.click(within(dialog).getByRole('radio', { name: 'Repeater' }));
     expect(heartbeat).toHaveValue(0);
     expect(within(dialog).getByText('Repeaters have no chat. You get their console, stats and neighbours.')).toBeInTheDocument();

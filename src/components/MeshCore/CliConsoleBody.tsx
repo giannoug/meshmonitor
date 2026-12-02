@@ -55,7 +55,7 @@ export interface ActionCommand {
  *  meshcoreRoutes.ts:DANGER_COMMAND_PATTERN; keep in sync. The trailing
  *  `(?!\.)` excludes danger words used as the prefix of a dotted config
  *  key (e.g. `get reboot.interval`), which are not the standalone verb. */
-export const DANGER_COMMAND_PATTERN = /\b(reboot|erase|clkreboot|factory|poweroff|shutdown)\b(?!\.)|\bset\s+prv\.key\b/i;
+export const DANGER_COMMAND_PATTERN = /\b(reboot|erase|clkreboot|factory|poweroff|shutdown)\b(?!\.)|\bset\s+prv\.key\b|\bstart\s+ota\b/i;
 
 export type CliRunResult =
   | { ok: true; reply: string; elapsedMs?: number }
@@ -72,6 +72,11 @@ export interface CliConsoleBodyHandle {
    *  updated. Used by sibling forms (e.g. ACL manager) so their output
    *  shares one transcript with free-typed commands. */
   runCommand: (command: string, opts?: { confirm?: boolean }) => Promise<void>;
+  /** Send a command exactly as if the user had typed it and pressed Send
+   *  (#4943: the Firmware update section's "Start OTA mode"): a danger
+   *  command opens the typed-name confirmation first; anything else runs
+   *  straight away. Either way it lands in the transcript. */
+  requestConfirm: (command: string) => void;
 }
 
 interface TranscriptEntry {
@@ -119,6 +124,9 @@ interface CliConsoleBodyProps {
    *  `confirm: true`, exactly as that modal's confirm does. The Workspace
    *  console asks in its own ConfirmSheet (Task 7.3). */
   onDangerCommand?: (command: string, send: () => Promise<void>) => void;
+  /** Called with every command's result once it lands in the transcript
+   *  (#4943: the Firmware update section reads the `start ota` reply). */
+  onCommandResult?: (command: string, result: CliRunResult) => void;
 }
 
 const nextId = (() => {
@@ -141,6 +149,7 @@ export const CliConsoleBody = forwardRef<CliConsoleBodyHandle, CliConsoleBodyPro
     history,
     dangerPattern = DANGER_COMMAND_PATTERN,
     onDangerCommand,
+    onCommandResult,
   },
   ref,
 ) {
@@ -254,6 +263,7 @@ export const CliConsoleBody = forwardRef<CliConsoleBodyHandle, CliConsoleBodyPro
     draftRef.current = '';
     const result = await runCommand(cmd, opts);
     setSending(false);
+    onCommandResult?.(cmd, result);
     if (result.ok) {
       appendTranscript({ kind: 'reply', text: result.reply || '(empty reply)' });
     } else {
@@ -269,7 +279,7 @@ export const CliConsoleBody = forwardRef<CliConsoleBodyHandle, CliConsoleBodyPro
         appendTranscript({ kind: 'info', text: timeoutHint });
       }
     }
-  }, [appendTranscript, runCommand, sending, t, timeoutHint]);
+  }, [appendTranscript, runCommand, sending, t, timeoutHint, onCommandResult]);
 
   // Once a send completes and the input re-enables, return keyboard focus to
   // the command line (#3752). The flag keeps this from grabbing focus on mount
@@ -292,7 +302,11 @@ export const CliConsoleBody = forwardRef<CliConsoleBodyHandle, CliConsoleBodyPro
       }
     },
     runCommand: (cmd: string, opts?: { confirm?: boolean }) => runAndLog(cmd, opts),
-  }), [appendTranscript, runAndLog]);
+    requestConfirm: (cmd: string) => {
+      if (dangerPattern.test(cmd)) setDangerConfirm({ command: cmd, typedName: '' });
+      else void runAndLog(cmd);
+    },
+  }), [appendTranscript, runAndLog, dangerPattern]);
 
   const askDanger = useCallback((cmd: string) => {
     if (onDangerCommand) onDangerCommand(cmd, () => runAndLog(cmd, { confirm: true }));

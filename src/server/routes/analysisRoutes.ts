@@ -49,11 +49,14 @@ import {
   type MeshCoreTelemetryInput,
 } from '../services/solarTelemetryAdapter.js';
 import { resolveLocalNodeNums } from '../utils/localNodeNums.js';
+import { getSolarSeriesForNodes, type SolarNodeRef } from '../utils/solarNodeCell.js';
 import {
   classifySourceBrokerAddress,
   combineBrokerClasses,
   type BrokerAddressClass,
 } from '../utils/privateBrokerAddress.js';
+import { loadMqttConsentHiddenSet, tracerouteNamesHiddenNode, dropRowsNamingHiddenNodes } from '../utils/mqttConsentVisibility.js';
+import { MESHCORE_MQTT_FED_SOURCE_TYPES } from '../../utils/meshcoreSourceTypes.js';
 
 const router = Router();
 router.use(optionalAuth());
@@ -292,7 +295,7 @@ function gatewayBrokerClass(
 }
 
 /** Source types whose rows live in the `meshcore_*` tables. */
-const MESHCORE_SOURCE_TYPES = new Set(['meshcore', 'meshcore_mqtt']);
+const MESHCORE_SOURCE_TYPES = new Set<string>(['meshcore', ...MESHCORE_MQTT_FED_SOURCE_TYPES]);
 
 /** The subset of `sourceIds` that are MeshCore sources. */
 async function meshCoreSourceIdsAmong(sourceIds: string[]): Promise<string[]> {
@@ -368,6 +371,11 @@ router.get('/traceroutes', async (req: Request, res: Response) => {
       pageSize: clampPageSize(req.query.pageSize),
       cursor: typeof req.query.cursor === 'string' ? req.query.cursor : null,
     });
+    // #5156: an anonymous caller loses routes naming a consent-hidden node.
+    const hidden = await loadMqttConsentHiddenSet(req.user, sourceIds);
+    if (hidden.active) {
+      result.items = result.items.filter((tr) => !tracerouteNamesHiddenNode(hidden, tr.sourceId, tr));
+    }
     res.json(result);
   } catch (error) {
     logger.error('Error in GET /api/analysis/traceroutes:', error);
@@ -386,6 +394,13 @@ router.get('/neighbors', async (req: Request, res: Response) => {
       sourceIds,
       sinceMs: parseSinceMs(req.query.since),
     });
+    // #5156: an anonymous caller loses edges touching a consent-hidden node.
+    result.items = dropRowsNamingHiddenNodes(
+      result.items,
+      await loadMqttConsentHiddenSet(req.user, sourceIds),
+      (row) => row.sourceId,
+      (row) => [row.nodeNum, row.neighborNum],
+    );
     res.json(result);
   } catch (error) {
     logger.error('Error in GET /api/analysis/neighbors:', error);
@@ -486,6 +501,44 @@ async function loadMeshCoreSolarInputs(sourceIds: string[], sinceMs: number) {
   return { rows, nodes };
 }
 
+/** Stored Open-Meteo sunlight reaches back this far (the service's retention). */
+const SOLAR_SERIES_PAST_S = 30 * 86_400;
+/** ... and this far ahead (today plus the forecast days). */
+const SOLAR_SERIES_AHEAD_S = 3 * 86_400;
+
+/**
+ * Where each solar node can be read for its Open-Meteo cell (#6523): every
+ * permitted, non-hidden Meshtastic row for that nodeNum, then its MeshCore
+ * rows. `getSolarSeriesForNodes` applies the position gate per candidate.
+ */
+function solarNodeRefs(
+  nodeNums: Iterable<number>,
+  allNodes: Array<{ nodeNum: unknown; sourceId?: unknown }>,
+  mcNodes: Array<{ sourceId: string; publicKey: string }>,
+  sourceIds: string[],
+  hidden: { hides: (sourceId: string | null, nodeNum: number) => boolean },
+): Map<number, SolarNodeRef[]> {
+  const wanted = new Set(nodeNums);
+  const permitted = new Set(sourceIds);
+  const refs = new Map<number, SolarNodeRef[]>();
+  const add = (nodeNum: number, ref: SolarNodeRef) => {
+    const list = refs.get(nodeNum) ?? [];
+    list.push(ref);
+    refs.set(nodeNum, list);
+  };
+  for (const n of allNodes) {
+    const nodeNum = Number(n.nodeNum);
+    if (!wanted.has(nodeNum) || typeof n.sourceId !== 'string' || !permitted.has(n.sourceId)) continue;
+    if (hidden.hides(n.sourceId, nodeNum)) continue;
+    add(nodeNum, { sourceId: n.sourceId, nodeId: `!${(nodeNum >>> 0).toString(16).padStart(8, '0')}` });
+  }
+  for (const n of mcNodes) {
+    const nodeNum = nodeNumFromPubkey(n.publicKey);
+    if (wanted.has(nodeNum) && permitted.has(n.sourceId)) add(nodeNum, { sourceId: n.sourceId, nodeId: n.publicKey });
+  }
+  return refs;
+}
+
 /**
  * GET /api/analysis/solar-nodes
  *
@@ -525,8 +578,11 @@ router.get('/solar-nodes', async (req: Request, res: Response) => {
       sourceIds.length > 0 ? sourceIds : undefined,
     );
 
+    // #5156: an anonymous caller loses consent-hidden nodes' telemetry.
+    const hidden = await loadMqttConsentHiddenSet(req.user, sourceIds);
     const rows: SolarTelemetryRow[] = telemetryRows
       .filter((r: any) => typeof r.value === 'number' && r.value !== null)
+      .filter((r: any) => !hidden.hides(r.sourceId ?? null, r.nodeNum))
       .map((r: any) => ({
         nodeNum: Number(r.nodeNum),
         telemetryType: String(r.telemetryType),
@@ -546,7 +602,10 @@ router.get('/solar-nodes', async (req: Request, res: Response) => {
     rows.push(...mc.rows);
     nodeLookup.push(...meshCoreNameLookups(mc.nodes, nodeLookup));
     const overrides = await visibleSolarOverrides(
-      [...allNodes, ...mc.nodes.map((n) => ({ nodeNum: nodeNumFromPubkey(n.publicKey), sourceId: n.sourceId }))],
+      [
+        ...allNodes.filter((n) => !hidden.hides((n as { sourceId?: string | null }).sourceId, n.nodeNum)),
+        ...mc.nodes.map((n) => ({ nodeNum: nodeNumFromPubkey(n.publicKey), sourceId: n.sourceId })),
+      ],
       sourceIds,
     );
     const result = identifySolarNodes(rows, nodeLookup, lookbackDays, overrides);
@@ -557,19 +616,22 @@ router.get('/solar-nodes', async (req: Request, res: Response) => {
       is_solar: isSolar,
     }));
 
-    // Overlay: hourly solar-production estimates from the forecast.solar
-    // cache for the same lookback window. Returned alongside per-node chart
-    // data so the UI can render an output curve under the battery line.
+    // Overlay (#6523): each node's hourly Open-Meteo sunlight (W/m²) at its
+    // own grid cell, under its battery line. A node whose position the
+    // caller cannot see gets none.
     try {
-      const startSec = Math.floor(sinceMs / 1000);
-      const endSec = Math.floor(Date.now() / 1000) + 5 * 24 * 3600; // include forecast window
-      const estimates = await databaseService.getSolarEstimatesInRangeAsync(
-        startSec,
-        endSec,
+      const series = await getSolarSeriesForNodes(
+        req.user,
+        solarNodeRefs(result.solar_nodes.map((n) => n.node_num), allNodes, mc.nodes, sourceIds, hidden),
+        Math.floor(sinceMs / 1000),
+        Math.floor(Date.now() / 1000) + SOLAR_SERIES_AHEAD_S,
       );
-      result.solar_production = summarizeSolarProduction(estimates);
+      for (const node of result.solar_nodes) {
+        const rows = series.get(node.node_num);
+        if (rows) node.solar_production = summarizeSolarProduction(rows);
+      }
     } catch (e) {
-      logger.warn('Failed to load solar estimates for analysis overlay:', e);
+      logger.warn('Failed to load solar irradiance for analysis overlay:', e);
     }
 
     res.json(result);
@@ -582,9 +644,9 @@ router.get('/solar-nodes', async (req: Request, res: Response) => {
 /**
  * GET /api/analysis/solar-forecast
  *
- * Compares forecast.solar projections to historical production averages and
- * simulates each detected solar node's battery state across the forecast
- * horizon. Returns nodes predicted to drop below the at-risk threshold so
+ * For each detected solar node, compares the Open-Meteo sunlight forecast at
+ * its own grid cell to that cell's stored past days (#6523) and simulates the
+ * node's battery state across the forecast horizon. Returns nodes predicted to drop below the at-risk threshold so
  * operators can intervene before they go offline.
  */
 router.get('/solar-forecast', async (req: Request, res: Response) => {
@@ -616,8 +678,11 @@ router.get('/solar-forecast', async (req: Request, res: Response) => {
       sourceIds.length > 0 ? sourceIds : undefined,
     );
 
+    // #5156: an anonymous caller loses consent-hidden nodes' telemetry.
+    const hidden = await loadMqttConsentHiddenSet(req.user, sourceIds);
     const rows: SolarTelemetryRow[] = telemetryRows
       .filter((r: any) => typeof r.value === 'number' && r.value !== null)
+      .filter((r: any) => !hidden.hides(r.sourceId ?? null, r.nodeNum))
       .map((r: any) => ({
         nodeNum: Number(r.nodeNum),
         telemetryType: String(r.telemetryType),
@@ -637,20 +702,24 @@ router.get('/solar-forecast', async (req: Request, res: Response) => {
     rows.push(...mc.rows);
     nodeLookup.push(...meshCoreNameLookups(mc.nodes, nodeLookup));
     const overrides = await visibleSolarOverrides(
-      [...allNodes, ...mc.nodes.map((n) => ({ nodeNum: nodeNumFromPubkey(n.publicKey), sourceId: n.sourceId }))],
+      [
+        ...allNodes.filter((n) => !hidden.hides((n as { sourceId?: string | null }).sourceId, n.nodeNum)),
+        ...mc.nodes.map((n) => ({ nodeNum: nodeNumFromPubkey(n.publicKey), sourceId: n.sourceId })),
+      ],
       sourceIds,
     );
     const analysis = identifySolarNodes(rows, nodeLookup, lookbackDays, overrides);
 
-    // Need both historical (lookback window) and forecast (today + future) Wh
-    const startSec = Math.floor(sinceMs / 1000);
-    const endSec = Math.floor(Date.now() / 1000) + 5 * 24 * 3600;
-    const estimates = await databaseService.getSolarEstimatesInRangeAsync(
-      startSec,
-      endSec,
+    // Each node's stored past days (history) plus today and the forecast days.
+    const nowSec = Math.floor(Date.now() / 1000);
+    const series = await getSolarSeriesForNodes(
+      req.user,
+      solarNodeRefs(analysis.solar_nodes.map((n) => n.node_num), allNodes, mc.nodes, sourceIds, hidden),
+      nowSec - SOLAR_SERIES_PAST_S,
+      nowSec + SOLAR_SERIES_AHEAD_S,
     );
 
-    const forecast = computeSolarForecast(analysis, estimates);
+    const forecast = computeSolarForecast(analysis, series);
     res.json(forecast);
   } catch (error) {
     logger.error('Error in GET /api/analysis/solar-forecast:', error);
@@ -708,6 +777,13 @@ router.get('/hop-counts', async (req: Request, res: Response) => {
     const localNodeNums = await resolveLocalNodeNums(sourceIds);
     const meshcoreSourceIds = await meshCoreSourceIdsAmong(sourceIds);
     const result = await databaseService.analysis.getHopCounts({ sourceIds, localNodeNums, meshcoreSourceIds });
+    // #5156: an anonymous caller loses consent-hidden nodes (Meshtastic rows only).
+    result.entries = dropRowsNamingHiddenNodes(
+      result.entries,
+      await loadMqttConsentHiddenSet(req.user, sourceIds),
+      (row) => row.sourceId,
+      (row) => (row.publicKey ? [] : [row.nodeNum]),
+    );
     res.json(result);
   } catch (error) {
     logger.error('Error in GET /api/analysis/hop-counts:', error);
@@ -823,7 +899,10 @@ router.get('/mqtt-violations/gateways', async (req: Request, res: Response) => {
       const gateways = await attachNodeNames(gatewayPage, sourceIds);
 
       ok(res, {
-        gateways,
+        // #5156: an anonymous caller loses gateways that are consent-hidden nodes.
+        gateways: dropRowsNamingHiddenNodes(
+          gateways, await loadMqttConsentHiddenSet(req.user, sourceIds), () => null, (g) => [g.gatewayNodeNum],
+        ),
         total,
         limit,
         offset,
@@ -961,7 +1040,10 @@ router.get('/mqtt-violations/gateways', async (req: Request, res: Response) => {
     const capApplied = confirmedRows.length >= API_SCAN_CAP;
 
     ok(res, {
-      gateways,
+      // #5156: an anonymous caller loses gateways that are consent-hidden nodes.
+      gateways: dropRowsNamingHiddenNodes(
+        gateways, await loadMqttConsentHiddenSet(req.user, sourceIds), () => null, (g) => [g.gatewayNodeNum],
+      ),
       total,
       limit,
       offset,
@@ -1066,7 +1148,10 @@ router.get('/mqtt-violations/packets', async (req: Request, res: Response) => {
       );
 
       ok(res, {
-        violations,
+        // #5156: an anonymous caller loses violations naming a consent-hidden node.
+        violations: dropRowsNamingHiddenNodes(
+          violations, await loadMqttConsentHiddenSet(req.user, sourceIds), (v) => v.sourceId, (v) => [v.fromNode, v.gatewayNodeNum],
+        ),
         total,
         limit,
         offset,
@@ -1134,7 +1219,10 @@ router.get('/mqtt-violations/packets', async (req: Request, res: Response) => {
     const capApplied = confirmedRows.length >= API_SCAN_CAP || suspectedRows.length >= API_SCAN_CAP;
 
     ok(res, {
-      violations,
+      // #5156: an anonymous caller loses violations naming a consent-hidden node.
+      violations: dropRowsNamingHiddenNodes(
+        violations, await loadMqttConsentHiddenSet(req.user, sourceIds), (v) => v.sourceId, (v) => [v.fromNode, v.gatewayNodeNum],
+      ),
       total,
       limit,
       offset,

@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { UiIcon } from '../icons';
 import ScriptDependenciesPanel from '../auto-responder/ScriptDependenciesPanel';
 import { describeRef, formatBytes, formatDate, getLanguageIcon, useScriptsInventory, VALID_EXTENSIONS, type StatusFilter } from './useScriptsInventory';
+import ScriptSecretsPanel from './ScriptSecretsPanel';
 import styles from './ScriptsSection.module.css';
 
 /**
@@ -249,6 +250,8 @@ const ScriptsSection: React.FC<ScriptsSectionProps> = ({ baseUrl, canWrite = tru
       )}
 
       <ScriptDependenciesPanel />
+
+      <ScriptSecretsPanel />
     </div>
   );
 };

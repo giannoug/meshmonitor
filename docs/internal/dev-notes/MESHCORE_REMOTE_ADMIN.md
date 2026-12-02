@@ -375,6 +375,31 @@ rather than remote admin. Two things about them are load-bearing:
   disables auto-sync at once, and three unanswered attempts in a row disable it
   too. The failure counter is persisted (`roomSyncFailureCount`,
   `roomSyncLastError`, migration 157) precisely so a restart cannot reset it.
+- **Room Sync can re-join without a saved password (#6408).** A room server
+  keeps an ACL, and a blank-password login from a key in it gets back in with
+  its old permission. Every successful login that passes through
+  `loginToNodeWithRetry` to a room stamps `meshcore_nodes.lastRoomLoginOkAt`
+  (migration 237; no secret). For rooms with Room Sync on and that stamp set,
+  the scheduler logs in with a blank password when nothing is saved, and gives
+  each room one re-join after the source connects, unless a login (persisted
+  `lastRoomSyncAt` / `lastRoomLoginOkAt`) happened in the last hour. Same
+  failure rules and per-source 60s floor as above.
+- **"Clear stored posts & re-sync" (#6579).** The "posts I still need" cursor
+  is the companion's `ContactInfo.sync_since`, sent in every room login, so
+  deleting MeshMonitor's rows alone brings nothing back.
+  `CMD_ADD_UPDATE_CONTACT` keeps `sync_since` on an existing contact and sets
+  it to 0 only for a new one, so `POST /rooms/clear-posts` runs the
+  `reset_contact_sync` bridge command (remove, then re-add with every field,
+  both confirmed by read-back on the radio-op lock), stamps
+  `meshcore_nodes.lastRoomClearAt` (migration 251), and deletes the room's
+  received posts on that source (own posts stay: a room never pushes a post
+  back to its author). The node row, saved password and sync settings stay.
+  Nothing transmits: Room Sync owes the room one login while
+  `lastRoomClearAt` is newer than the last login, on its normal tick. Posts
+  stamped at or before the clear come back flagged `resynced` and raise no
+  notification, mention alert, automation or sound. One clear per room per
+  30 minutes, persisted (429 `ROOM_CLEAR_COOLDOWN` + `retryAfterSeconds`).
+  Companion only: a repeater-ingest source has no room contact.
 
 `rejected` versus `no_reply` comes from `MESHCORE_LOGIN_REJECTED`, which
 `meshcoreNativeBackend` raises when it sees a LoginFail push (0x86) for the
@@ -386,9 +411,19 @@ possibly transient.
 
 ## The danger guard
 
-Pattern: `/\b(reboot|erase|clkreboot|factory|poweroff|shutdown)\b(?!\.)/i`.
+Pattern: `/\b(reboot|erase|clkreboot|factory|poweroff|shutdown)\b(?!\.)|\bset\s+prv\.key\b|\bstart\s+ota\b/i`.
 `poweroff` / `shutdown` joined with the Companion native CLI (#5866): a
-powered-off board needs someone at the device to come back.
+powered-off board needs someone at the device to come back. `set prv.key`
+replaces the identity (#6255). `start ota` (#4943) works over remote admin
+and opens update mode on a repeater or room server: an open,
+unauthenticated WiFi AP named `MeshCore-OTA` with a firmware upload page on
+ESP32 (reply `Started: http://192.168.4.1/update`), BLE DFU on nRF52 (reply
+`OK - mac: …`). `startOTAUpdate` returns and the mesh loop keeps running, so
+the node stays reachable and a remote `reboot` ends OTA mode; until then
+anyone in WiFi/BLE range can flash it. Other boards reply `Error`. The
+remote-admin **Firmware update** section sends it through the console's
+typed-name confirmation (`CliConsoleBodyHandle.requestConfirm`) and reads
+the reply via `onCommandResult`.
 
 The `(?!\.)` after the word boundary exists because these firmwares expose
 config keys as dotted paths that legitimately contain the danger words as
@@ -712,6 +747,25 @@ every CLI command a **person** issued, in the per-source
 | #3162 | Local CLI console in the Configuration view; `CliConsoleBody` extracted as a shared primitive. |
 | (this) | ACL manager form, command history, this doc. |
 | #5785 | Remembered admin sessions: Resume / Log out in the console, session reuse in the schedulers. |
+
+## Manual TX queue (#6493)
+
+A manual route that transmits (`telemetry/poll`, `neighbours/poll`, `time-sync`, v1
+`request-telemetry` with `wait: true`, page 1 of the neighbours fetch) takes the next 60 s radio
+slot through `meshcoreManualTxQueue.ts` instead of answering 429 inside the floor. The route
+helper `awaitManualMeshTxSlot` in `meshcoreRouteShared.ts` waits, then sends on the same POST.
+
+- **Owner:** one waiting request per user per source (`requestUserId`). A newer request replaces
+  the older, which answers 409 `MESH_TX_SUPERSEDED` with nothing sent or marked.
+- **Limits:** 180 s max wait, 5 waiting per source. Past either, the legacy 429 with numeric
+  `retryAfterSecs`.
+- **Abort:** a closed or aborted request leaves the queue at once and sends nothing.
+- **Schedulers yield:** while a reservation is held the telemetry, neighbours, time-sync and
+  room-sync schedulers, Auto Ping and pager pages 2+ skip their turn, and re-check with
+  `tryClaim` after any DB await before they mark. Do the same in any new scheduler.
+- **Progress:** `GET /tx-queue/:requestId` (owner only; 404 while the POST is open means granted).
+  The UI side is `meshTxQueueStore.ts` + `useMeshTxQueuedAction` + `MeshTxQueueStatus`.
+- **Proxies:** a call can stay open 180 s, so docs ask for `proxy_read_timeout 300s`.
 
 ## Things that look tempting but aren't worth doing
 

@@ -77,7 +77,6 @@ import {
   customThemesSqlite, customThemesPostgres, customThemesMysql,
   userMapPreferencesSqlite, userMapPreferencesPostgres, userMapPreferencesMysql,
   userPreferencesSqlite, userPreferencesPostgres, userPreferencesMysql,
-  solarEstimatesSqlite, solarEstimatesPostgres, solarEstimatesMysql,
   autoTracerouteNodesSqlite, autoTracerouteNodesPostgres, autoTracerouteNodesMysql,
   meshcorePathfindingTargetsSqlite, meshcorePathfindingTargetsPostgres, meshcorePathfindingTargetsMysql,
   autoTimeSyncNodesSqlite, autoTimeSyncNodesPostgres, autoTimeSyncNodesMysql,
@@ -142,6 +141,9 @@ import {
   meshcoreTraceRunsSqlite, meshcoreTraceRunsPostgres, meshcoreTraceRunsMysql,
 } from './schema/meshcoreTraceRuns.js';
 import {
+  meshcoreDmPathAttemptsSqlite, meshcoreDmPathAttemptsPostgres, meshcoreDmPathAttemptsMysql,
+} from './schema/meshcoreDmPathAttempts.js';
+import {
   nodeNameHistorySqlite, nodeNameHistoryPostgres, nodeNameHistoryMysql,
 } from './schema/nodeNameHistory.js';
 import {
@@ -157,11 +159,25 @@ import {
   coverageReceptionsSqlite, coverageReceptionsPostgres, coverageReceptionsMysql,
 } from './schema/coverageReceptions.js';
 import {
+  coverageImportsSqlite, coverageImportsPostgres, coverageImportsMysql,
+} from './schema/coverageImports.js';
+import {
   coverageSurveysSqlite, coverageSurveysPostgres, coverageSurveysMysql,
 } from './schema/coverageSurveys.js';
 import {
+  coverageWalkaboutSessionsSqlite, coverageWalkaboutSessionsPostgres, coverageWalkaboutSessionsMysql,
+  coverageWalkaboutSamplesSqlite, coverageWalkaboutSamplesPostgres, coverageWalkaboutSamplesMysql,
+  coverageWalkaboutReceptionsSqlite, coverageWalkaboutReceptionsPostgres, coverageWalkaboutReceptionsMysql,
+} from './schema/coverageWalkabout.js';
+import {
   crossSourceLinksSqlite, crossSourceLinksPostgres, crossSourceLinksMysql,
 } from './schema/crossSourceLinks.js';
+import {
+  directRfContactsSqlite, directRfContactsPostgres, directRfContactsMysql,
+} from './schema/directRfContacts.js';
+import {
+  solarIrradianceSqlite, solarIrradiancePostgres, solarIrradianceMysql,
+} from './schema/solarIrradiance.js';
 import {
   translationCacheSqlite, translationCachePostgres, translationCacheMysql,
   messageTranslationsSqlite, messageTranslationsPostgres, messageTranslationsMysql,
@@ -206,6 +222,9 @@ import {
 import {
   solarNodeOverridesSqlite, solarNodeOverridesPostgres, solarNodeOverridesMysql,
 } from './schema/solarNodeOverrides.js';
+import {
+  batteryChemistryOverridesSqlite, batteryChemistryOverridesPostgres, batteryChemistryOverridesMysql,
+} from './schema/batteryChemistryOverrides.js';
 // Tracked assets (global — no sourceId) (#5354)
 import {
   assetNodesSqlite, assetNodesPostgres, assetNodesMysql,
@@ -245,6 +264,9 @@ import {
   sourcePkiKeysSqlite, sourcePkiKeysPostgres, sourcePkiKeysMysql,
 } from './schema/sourcePkiKeys.js';
 import {
+  mqttNativeIdentitiesSqlite, mqttNativeIdentitiesPostgres, mqttNativeIdentitiesMysql,
+} from './schema/mqttNativeIdentities.js';
+import {
   meshcoreObserverKeysSqlite, meshcoreObserverKeysPostgres, meshcoreObserverKeysMysql,
 } from './schema/meshcoreObserverKeys.js';
 import {
@@ -253,6 +275,9 @@ import {
 import {
   meshcoreObserverCredentialsSqlite, meshcoreObserverCredentialsPostgres, meshcoreObserverCredentialsMysql,
 } from './schema/meshcoreObserverCredentials.js';
+import {
+  scriptSecretsSqlite, scriptSecretsPostgres, scriptSecretsMysql,
+} from './schema/scriptSecrets.js';
 import {
   deadDropMessagesSqlite, deadDropMessagesPostgres, deadDropMessagesMysql,
 } from './schema/deadDrop.js';
@@ -333,7 +358,8 @@ export interface ActiveSchema {
   userMapPreferences: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #6365 same untyped table slot as its siblings
   userPreferences: any;
-  solarEstimates: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #6523 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  solarIrradiance: any;
   autoTracerouteNodes: any;
   // meshcorePathfindingTargets (#4024) is intentionally NOT declared here —
   // it is served by the `[key: string]: any` index signature below so this
@@ -382,6 +408,8 @@ export interface ActiveSchema {
   meshcoreHopSnr: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #6276 same per-backend union as every sibling table in this interface
   meshcoreTraceRuns: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #6634 same per-backend union as every sibling table in this interface
+  meshcoreDmPathAttempts: any;
   // Node rename history (#5862)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5862 matches the existing ActiveSchema per-dialect table pattern
   nodeNameHistory: any;
@@ -400,13 +428,29 @@ export interface ActiveSchema {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5277 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
   coverageReceptions: any;
 
+  // Coverage Report imported-file batches, per-source (#5891 Phase 3)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5891 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  coverageImports: any;
+
   // Coverage Report saved surveys, global — no sourceId (#5277 Phase 4b WP1)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5277 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
   coverageSurveys: any;
 
+  // Walkabout Coverage, per-source (#5891 Phase 1)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5891 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  coverageWalkaboutSessions: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5891 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  coverageWalkaboutSamples: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5891 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  coverageWalkaboutReceptions: any;
+
   // Cross-source "heard here" link aggregates, two source ids per row (#5561)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5561 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
   crossSourceLinks: any;
+
+  // Direct RF Contacts daily rollup, per-source (#6210)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #6210 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  directRfContacts: any;
 
   // Translation cache (global) + per-source message links (#5520)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5520 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
@@ -443,6 +487,7 @@ export interface ActiveSchema {
   privacyDocuments: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #3195 dialect-union table slot, same shape as every sibling here
   solarNodeOverrides: any;
+  batteryChemistryOverrides: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5354 dialect-union table slot, same shape as every sibling here
   assetNodes: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #5408 dialect-union table slot, same shape as every sibling here
@@ -470,6 +515,10 @@ export interface ActiveSchema {
   // Per-source PKI private keys for DM decryption (issue #3441)
   sourcePkiKeys: any;
 
+  // Per-source MQTT-native send identities (issue #4305)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #4305 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  mqttNativeIdentities: any;
+
   // Per-source MeshCore Analyzer Observer signing keys (epic #4457)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #4457 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
   meshcoreObserverKeys: any;
@@ -481,6 +530,9 @@ export interface ActiveSchema {
   // Per-source MeshCore Analyzer Observer static MQTT credentials (issue #4595)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- #4595 matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
   meshcoreObserverCredentials: any;
+  // Global script secrets (sealed values handed to user scripts as env vars)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches the existing ActiveSchema per-dialect table pattern; typing burn-down is #3962 Phase 6
+  scriptSecrets: any;
 
   // Dead Drop / Mailbox — async per-source message store
   deadDropMessages: any;
@@ -543,7 +595,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     customThemes: customThemesSqlite,
     userMapPreferences: userMapPreferencesSqlite,
     userPreferences: userPreferencesSqlite,
-    solarEstimates: solarEstimatesSqlite,
+    solarIrradiance: solarIrradianceSqlite,
     autoTracerouteNodes: autoTracerouteNodesSqlite,
     meshcorePathfindingTargets: meshcorePathfindingTargetsSqlite,
     autoTimeSyncNodes: autoTimeSyncNodesSqlite,
@@ -570,13 +622,19 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     mapMarkers: mapMarkersSqlite,
     meshcoreHopSnr: meshcoreHopSnrSqlite,
     meshcoreTraceRuns: meshcoreTraceRunsSqlite,
+    meshcoreDmPathAttempts: meshcoreDmPathAttemptsSqlite,
     nodeNameHistory: nodeNameHistorySqlite,
     mqttBrokerPresets: mqttBrokerPresetsSqlite,
     meshcoreCliHistory: meshcoreCliHistorySqlite,
     meshcoreAdminSessions: meshcoreAdminSessionsSqlite,
     coverageReceptions: coverageReceptionsSqlite,
+    coverageImports: coverageImportsSqlite,
     coverageSurveys: coverageSurveysSqlite,
+    coverageWalkaboutSessions: coverageWalkaboutSessionsSqlite,
+    coverageWalkaboutSamples: coverageWalkaboutSamplesSqlite,
+    coverageWalkaboutReceptions: coverageWalkaboutReceptionsSqlite,
     crossSourceLinks: crossSourceLinksSqlite,
+    directRfContacts: directRfContactsSqlite,
     translationCache: translationCacheSqlite,
     messageTranslations: messageTranslationsSqlite,
     aircraftFlightMatches: aircraftFlightMatchesSqlite,
@@ -591,6 +649,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     meshcoreSavedRegions: meshcoreSavedRegionsSqlite,
     privacyDocuments: privacyDocumentsSqlite,
     solarNodeOverrides: solarNodeOverridesSqlite,
+    batteryChemistryOverrides: batteryChemistryOverridesSqlite,
     assetNodes: assetNodesSqlite,
     meshcoreIgnoredNodes: meshcoreIgnoredNodesSqlite,
     meshcoreMessageFilters: meshcoreMessageFiltersSqlite,
@@ -601,9 +660,11 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     autoFavoriteTargets: autoFavoriteTargetsSqlite,
     autoFavoriteAssignments: autoFavoriteAssignmentsSqlite,
     sourcePkiKeys: sourcePkiKeysSqlite,
+    mqttNativeIdentities: mqttNativeIdentitiesSqlite,
     meshcoreObserverKeys: meshcoreObserverKeysSqlite,
     meshcoreSourcePkiKeys: meshcoreSourcePkiKeysSqlite,
     meshcoreObserverCredentials: meshcoreObserverCredentialsSqlite,
+    scriptSecrets: scriptSecretsSqlite,
     deadDropMessages: deadDropMessagesSqlite,
     atakContacts: atakContactsSqlite,
     meshBeaconOffers: meshBeaconOffersSqlite,
@@ -641,7 +702,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     customThemes: customThemesPostgres,
     userMapPreferences: userMapPreferencesPostgres,
     userPreferences: userPreferencesPostgres,
-    solarEstimates: solarEstimatesPostgres,
+    solarIrradiance: solarIrradiancePostgres,
     autoTracerouteNodes: autoTracerouteNodesPostgres,
     meshcorePathfindingTargets: meshcorePathfindingTargetsPostgres,
     autoTimeSyncNodes: autoTimeSyncNodesPostgres,
@@ -668,13 +729,19 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     mapMarkers: mapMarkersPostgres,
     meshcoreHopSnr: meshcoreHopSnrPostgres,
     meshcoreTraceRuns: meshcoreTraceRunsPostgres,
+    meshcoreDmPathAttempts: meshcoreDmPathAttemptsPostgres,
     nodeNameHistory: nodeNameHistoryPostgres,
     mqttBrokerPresets: mqttBrokerPresetsPostgres,
     meshcoreCliHistory: meshcoreCliHistoryPostgres,
     meshcoreAdminSessions: meshcoreAdminSessionsPostgres,
     coverageReceptions: coverageReceptionsPostgres,
+    coverageImports: coverageImportsPostgres,
     coverageSurveys: coverageSurveysPostgres,
+    coverageWalkaboutSessions: coverageWalkaboutSessionsPostgres,
+    coverageWalkaboutSamples: coverageWalkaboutSamplesPostgres,
+    coverageWalkaboutReceptions: coverageWalkaboutReceptionsPostgres,
     crossSourceLinks: crossSourceLinksPostgres,
+    directRfContacts: directRfContactsPostgres,
     translationCache: translationCachePostgres,
     messageTranslations: messageTranslationsPostgres,
     aircraftFlightMatches: aircraftFlightMatchesPostgres,
@@ -689,6 +756,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     meshcoreSavedRegions: meshcoreSavedRegionsPostgres,
     privacyDocuments: privacyDocumentsPostgres,
     solarNodeOverrides: solarNodeOverridesPostgres,
+    batteryChemistryOverrides: batteryChemistryOverridesPostgres,
     assetNodes: assetNodesPostgres,
     meshcoreIgnoredNodes: meshcoreIgnoredNodesPostgres,
     meshcoreMessageFilters: meshcoreMessageFiltersPostgres,
@@ -699,9 +767,11 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     autoFavoriteTargets: autoFavoriteTargetsPostgres,
     autoFavoriteAssignments: autoFavoriteAssignmentsPostgres,
     sourcePkiKeys: sourcePkiKeysPostgres,
+    mqttNativeIdentities: mqttNativeIdentitiesPostgres,
     meshcoreObserverKeys: meshcoreObserverKeysPostgres,
     meshcoreSourcePkiKeys: meshcoreSourcePkiKeysPostgres,
     meshcoreObserverCredentials: meshcoreObserverCredentialsPostgres,
+    scriptSecrets: scriptSecretsPostgres,
     deadDropMessages: deadDropMessagesPostgres,
     atakContacts: atakContactsPostgres,
     meshBeaconOffers: meshBeaconOffersPostgres,
@@ -739,7 +809,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     customThemes: customThemesMysql,
     userMapPreferences: userMapPreferencesMysql,
     userPreferences: userPreferencesMysql,
-    solarEstimates: solarEstimatesMysql,
+    solarIrradiance: solarIrradianceMysql,
     autoTracerouteNodes: autoTracerouteNodesMysql,
     meshcorePathfindingTargets: meshcorePathfindingTargetsMysql,
     autoTimeSyncNodes: autoTimeSyncNodesMysql,
@@ -766,13 +836,19 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     mapMarkers: mapMarkersMysql,
     meshcoreHopSnr: meshcoreHopSnrMysql,
     meshcoreTraceRuns: meshcoreTraceRunsMysql,
+    meshcoreDmPathAttempts: meshcoreDmPathAttemptsMysql,
     nodeNameHistory: nodeNameHistoryMysql,
     mqttBrokerPresets: mqttBrokerPresetsMysql,
     meshcoreCliHistory: meshcoreCliHistoryMysql,
     meshcoreAdminSessions: meshcoreAdminSessionsMysql,
     coverageReceptions: coverageReceptionsMysql,
+    coverageImports: coverageImportsMysql,
     coverageSurveys: coverageSurveysMysql,
+    coverageWalkaboutSessions: coverageWalkaboutSessionsMysql,
+    coverageWalkaboutSamples: coverageWalkaboutSamplesMysql,
+    coverageWalkaboutReceptions: coverageWalkaboutReceptionsMysql,
     crossSourceLinks: crossSourceLinksMysql,
+    directRfContacts: directRfContactsMysql,
     translationCache: translationCacheMysql,
     messageTranslations: messageTranslationsMysql,
     aircraftFlightMatches: aircraftFlightMatchesMysql,
@@ -787,6 +863,7 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     meshcoreSavedRegions: meshcoreSavedRegionsMysql,
     privacyDocuments: privacyDocumentsMysql,
     solarNodeOverrides: solarNodeOverridesMysql,
+    batteryChemistryOverrides: batteryChemistryOverridesMysql,
     assetNodes: assetNodesMysql,
     meshcoreIgnoredNodes: meshcoreIgnoredNodesMysql,
     meshcoreMessageFilters: meshcoreMessageFiltersMysql,
@@ -797,9 +874,11 @@ const SCHEMA_MAP: Record<DatabaseType, ActiveSchema> = {
     autoFavoriteTargets: autoFavoriteTargetsMysql,
     autoFavoriteAssignments: autoFavoriteAssignmentsMysql,
     sourcePkiKeys: sourcePkiKeysMysql,
+    mqttNativeIdentities: mqttNativeIdentitiesMysql,
     meshcoreObserverKeys: meshcoreObserverKeysMysql,
     meshcoreSourcePkiKeys: meshcoreSourcePkiKeysMysql,
     meshcoreObserverCredentials: meshcoreObserverCredentialsMysql,
+    scriptSecrets: scriptSecretsMysql,
     deadDropMessages: deadDropMessagesMysql,
     atakContacts: atakContactsMysql,
     meshBeaconOffers: meshBeaconOffersMysql,

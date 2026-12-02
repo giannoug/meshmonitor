@@ -6,8 +6,8 @@
  * classification (`settings:write`), and the node cards. Desktop puts the
  * forecast and classification beside the cards; the phone stacks them, and a
  * card's daily patterns and the classification open in sheets from ≥52 px
- * rows. Runs read stored telemetry and forecast.solar estimates; nothing here
- * sends on the mesh.
+ * rows. Runs read stored telemetry and the Open-Meteo sunlight forecast;
+ * nothing here sends on the mesh.
  */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -20,12 +20,18 @@ import {
   SolarNodeCard,
   SolarSummary,
 } from '../../components/Analysis/SolarMonitoringReport';
-import { useSolarMonitoringReport, type SolarNode } from '../../components/Analysis/useSolarMonitoringReport';
+import {
+  useSolarMonitoringReport,
+  type SolarNode,
+  type SolarProductionPoint,
+} from '../../components/Analysis/useSolarMonitoringReport';
 import Sheet from '../patterns/Sheet';
 import { useIsPhone } from '../shell/useIsPhone';
 import ReportFrame from './ReportFrame';
 import parts from './reportParts.module.css';
 import styles from './SolarPage.module.css';
+
+const EMPTY_PRODUCTION: SolarProductionPoint[] = [];
 
 export default function SolarPage() {
   const { t } = useTranslation();
@@ -47,8 +53,8 @@ export default function SolarPage() {
         onClick={s.onRunForecast}
         disabled={s.forecastLoading}
         title={t(
-          'analysis.solar_monitoring.forecast_help',
-          'Project battery state across the next several days using forecast.solar production estimates.',
+          'analysis.solar_monitoring.forecast_sunlight_help',
+          "Project battery state across the next few days from the Open-Meteo sunlight forecast at each node's location.",
         )}
       >
         <UiIcon name="sun" size={16} />
@@ -86,7 +92,7 @@ export default function SolarPage() {
         <SolarNodeCard
           key={node.node_num}
           node={node}
-          solarProduction={data.solar_production}
+          solarProduction={node.solar_production ?? EMPTY_PRODUCTION}
           forecast={forecast}
           canWriteOverrides={s.canWriteOverrides}
           overrideBusy={s.overrideBusy}
@@ -98,6 +104,21 @@ export default function SolarPage() {
                     <span className={parts.rowTitle}>{t('workspace.reports.solar_patterns')}</span>
                     <span className={parts.rowMeta}>{n.recent_patterns.length}</span>
                   </button>
+                )
+              : undefined
+          }
+          renderForecastDays={
+            isPhone
+              ? (sim) => (
+                  <ul className={styles.days}>
+                    {sim.forecast_days.map((d) => (
+                      <li key={d.date} className={styles.day} data-low={d.is_low || undefined}>
+                        <span>{new Date(`${d.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' })}</span>
+                        <strong>{d.forecast_wh_m2.toFixed(0)} Wh/m²</strong>
+                        <span className={parts.tag} data-tone={d.is_low ? 'warn' : undefined}>{d.is_low ? t('workspace.reports.solar_low') : t('workspace.reports.solar_ok')}</span>
+                      </li>
+                    ))}
+                  </ul>
                 )
               : undefined
           }
@@ -134,7 +155,7 @@ export default function SolarPage() {
           avgCharging={data.avg_charging_hours_per_day}
           avgDischarge={data.avg_discharge_hours_per_day}
           lookbackDays={data.lookback_days}
-          solarPointCount={data.solar_production.length}
+          sunlightNodeCount={data.solar_nodes.filter((n) => (n.solar_production?.length ?? 0) > 0).length}
         />
       )}
 
@@ -149,22 +170,7 @@ export default function SolarPage() {
 
       {isPhone ? (
         <div className={styles.column}>
-          {forecast && (
-            <ForecastResults
-              forecast={forecast}
-              renderDays={(days) => (
-                <ul className={styles.days}>
-                  {days.map((d) => (
-                    <li key={d.date} className={styles.day} data-low={d.is_low || undefined}>
-                      <span>{new Date(`${d.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' })}</span>
-                      <strong>{d.forecast_wh.toFixed(0)} Wh</strong>
-                      <span className={parts.tag} data-tone={d.is_low ? 'warn' : undefined}>{d.is_low ? t('workspace.reports.solar_low') : t('workspace.reports.solar_ok')}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            />
-          )}
+          {forecast && <ForecastResults forecast={forecast} />}
           {cards}
           {data && (
             <ul className={parts.list}>

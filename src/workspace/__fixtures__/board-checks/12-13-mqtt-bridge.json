@@ -17,8 +17,8 @@
     "bounding box",
     "Last sweep",
     "Topic rewrites",
-    "Downlink from",
-    "Uplink to",
+    "Downlink (to local broker)",
+    "Uplink (to upstream)",
     "Save",
     "nothing here is sent to a device",
     "⌘,"

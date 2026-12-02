@@ -78,7 +78,6 @@ const dataSourceFor = (type: string): DashboardDataSource =>
   type === 'meshcore' ? meshcoreDashboardSource : type === 'reticulum' ? reticulumDashboardSource : meshtasticDashboardSource;
 
 const AGE_WINDOW = { ageWindow: true };
-const NO_SOLAR = new Map<number, number>();
 const NO_NODES = new Map<string, NodeInfo>();
 const noop = () => {};
 
@@ -365,7 +364,6 @@ export default function OverviewDashboard() {
     globalMinTime,
     onDataLoaded: handleDataLoaded,
     // The solar overlay and Y range are each device's own chart settings: on its dashboard.
-    solarEstimates: NO_SOLAR,
   });
   const widgetEnv = (s: WorkspaceSource): WidgetEnv => ({
     nodes: nodesOf(s.id),

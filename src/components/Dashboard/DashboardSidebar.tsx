@@ -25,7 +25,7 @@ import { CSS } from '@dnd-kit/utilities';
 import type { DashboardSource, SourceStatus, SourceForwardingStatus, UnifiedStatus } from '../../hooks/useDashboardData';
 import { UNIFIED_SOURCE_ID } from '../../hooks/useDashboardData';
 import { useAuth } from '../../contexts/AuthContext';
-import { UiIcon } from '../icons';
+import { UiIcon, type UiIconName } from '../icons';
 import { getStatusInfo } from './sourceStatusInfo';
 import { DRAG_HANDLE_TOUCH_STYLE } from '../dragHandleStyle';
 import SidebarFooter from '../SidebarFooter';
@@ -33,6 +33,7 @@ import { MarkAllReadButton } from '../messages/MarkAllReadButton';
 import styles from './DashboardSidebar.module.css';
 import MqttProxyWarning from './MqttProxyWarning';
 import { isAnyMeshCoreSourceType } from '../../utils/nodeTypeCategory';
+import { getMqttDirection, resolveBridgeMode, type MqttDirection } from '../../utils/mqttDirection';
 import type { TranslateFn } from '../../types/translate';
 
 // Narrow, LOCAL slices of `source.config` / the status poll for the compact
@@ -134,9 +135,13 @@ interface DashboardSidebarProps {
    * Undefined = indicator off or not loaded; a source absent from the map has
    * no badge (the server omits what the caller may not read).
    */
-  unreadBySource?: { [sourceId: string]: { directMessages: number } };
+  unreadBySource?: { [sourceId: string]: { directMessages: number; channelReplies?: number } };
   /** Current value of the per-user unread-indicator preference (#5124). */
   unreadIndicatorEnabled?: boolean;
+  /** #5254: badge also counts channel replies/tapbacks to the source's own messages. */
+  unreadIncludeReplies?: boolean;
+  /** Toggle that preference. Omit to hide the control. */
+  onToggleUnreadIncludeReplies?: (value: boolean) => void;
   /** Toggle the preference from the sidebar header (#5124). Omit to hide the control. */
   onToggleUnreadIndicator?: (value: boolean) => void;
   /**
@@ -242,6 +247,37 @@ const ForwardingPill: React.FC<{
       {enabled ? `${label} ${activeRuleCount}` : `${label} ${t('forwarding.pill_off', 'off')}`}
     </button>
   );
+};
+
+/** Icon and default English tooltip for the direction badge (#5794); en.json holds the same text. */
+const MQTT_DIRECTION_TEXT: Record<MqttDirection, { icon: UiIconName; title: string }> = {
+  monitor: {
+    icon: 'mqttMonitor',
+    title: 'Monitor only: receives and stores MQTT traffic. Nothing it receives goes to your nodes or the air.',
+  },
+  uplink: {
+    icon: 'mqttUplink',
+    title: 'Uplink: publishes local traffic to the upstream server. Nothing comes back to your nodes.',
+  },
+  downlink: {
+    icon: 'mqttDownlink',
+    title:
+      'Downlink: hands upstream traffic to your local nodes. A node transmits it only on channels with Downlink Enabled.',
+  },
+  both: {
+    icon: 'mqttUplinkDownlink',
+    title:
+      'Uplink and downlink: publishes local traffic upstream and hands upstream traffic to your local nodes. A node transmits it only on channels with Downlink Enabled.',
+  },
+  local: {
+    icon: 'mqttLocal',
+    title: 'Local only: relays between the nodes and clients connected to this broker. No bridge links it to an upstream server.',
+  },
+  client_proxy: {
+    icon: 'mqttClientProxy',
+    title:
+      "Client proxy: this node's MQTT traffic goes through a MeshMonitor broker or bridge. The node transmits broker traffic only on channels with Downlink Enabled.",
+  },
 };
 
 interface KebabMenuProps {
@@ -463,6 +499,8 @@ const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   unreadBySource,
   unreadIndicatorEnabled = true,
   onToggleUnreadIndicator,
+  unreadIncludeReplies = false,
+  onToggleUnreadIncludeReplies,
   onMarkAllDmsRead,
   markAllDmsReadPending = false,
 }) => {
@@ -479,7 +517,10 @@ const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   // whether the bulk-clear control appears at all and whether it confirms
   // first.
   const totalUnreadDms = React.useMemo(
-    () => Object.values(unreadBySource ?? {}).reduce((sum, v) => sum + (v?.directMessages ?? 0), 0),
+    () => Object.values(unreadBySource ?? {}).reduce(
+      (sum, v) => sum + (v?.directMessages ?? 0) + (v?.channelReplies ?? 0),
+      0,
+    ),
     [unreadBySource],
   );
 
@@ -646,6 +687,18 @@ const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
             {t('settings.unread_indicator')}
           </button>
         )}
+        {/* #5254: only meaningful while the badge is on, so hidden otherwise. */}
+        {isAuthenticated && unreadIndicatorEnabled && onToggleUnreadIncludeReplies && (
+          <button
+            className="dashboard-add-source-btn"
+            style={{ marginLeft: 6, padding: '2px 8px', fontSize: 11 }}
+            onClick={() => onToggleUnreadIncludeReplies(!unreadIncludeReplies)}
+            aria-pressed={unreadIncludeReplies}
+            title={t('settings.unread_include_replies_help')}
+          >
+            {t('settings.unread_include_replies')}
+          </button>
+        )}
         {/* #5197: sits BESIDE the toggle above, not in place of it. The
             original request was to replace that toggle on the grounds that it
             is duplicated in Settings — it is not; the sidebar chip is its only
@@ -757,6 +810,16 @@ const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
                   </span>
                 ) : null;
               })()}
+              {!isUnified && source.type === 'meshcore_mqtt_broker' && typeof status?.clientCount === 'number' && (
+                // Embedded MeshCore broker (#6197): observers connected now.
+                // Per-connection diagnostics live on the source's Overview tab.
+                <span
+                  className="dashboard-source-card-badge"
+                  title={t('meshcore.broker.card_badge_title', 'Observers connected to this broker')}
+                >
+                  {t('meshcore.broker.card_badge', '{{count}} obs', { count: status.clientCount })}
+                </span>
+              )}
               {!isUnified && source.type === 'meshcore' && (() => {
                 // Compact Analyzer Observer indicator (#5014 Phase 2 WP3 §4.9).
                 // Zero new requests: `status.observer` rides the already-polled
@@ -853,6 +916,34 @@ const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
                   <span className={styles.activityWindow}>{activityBadge.window}</span>
                 </span>
               )}
+              {!isUnified && source.enabled && (() => {
+                // Which way MQTT traffic moves through this source (#5794).
+                // Reads only the sources this viewer can see. Lives in the
+                // wrapping status row: the header has no room for it.
+                const direction = getMqttDirection(source, sources, (b) =>
+                  resolveBridgeMode(b, statusMap.get(b.id)?.mode, isAdmin),
+                );
+                if (!direction) return null;
+                const text = MQTT_DIRECTION_TEXT[direction];
+                let title = t(`source.mqtt_direction.${direction}_title`, text.title);
+                // A non-admin may not see every source, so a claim that
+                // nothing is linked rests only on the ones they can see.
+                if (!isAdmin && (direction === 'monitor' || direction === 'local')) {
+                  title += ` ${t('source.mqtt_direction.visible_only', 'Based on the sources you can see.')}`;
+                }
+                return (
+                  <span
+                    className={`dashboard-source-card-badge ${styles.mqttDir}${direction === 'downlink' || direction === 'both' ? ` ${styles.mqttDirToMesh}` : ''}`}
+                    role="img"
+                    title={title}
+                    aria-label={title}
+                    data-direction={direction}
+                    data-testid={`mqtt-direction-${source.id}`}
+                  >
+                    <UiIcon name={text.icon} size={12} />
+                  </span>
+                );
+              })()}
               {!isUnified && source.type === 'meshtastic_tcp' && status?.mqttProxyUnlinked === true && (
                 // Proxy to Client is on and nothing carries MQTT (#5013). The
                 // server sends the flag only to viewers who may read this
@@ -961,13 +1052,22 @@ const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
               {/* Unread DM badge (#5124). The server omits sources the viewer
                   may not read, so a missing entry is "no badge", not "zero". */}
               {(() => {
-                const unread = unreadBySource?.[source.id]?.directMessages ?? 0;
+                const dms = unreadBySource?.[source.id]?.directMessages ?? 0;
+                const replies = unreadBySource?.[source.id]?.channelReplies ?? 0;
+                const unread = dms + replies;
                 if (!isAuthenticated || unread <= 0) return null;
-                const label = t('source.unread_dms', {
+                const dmLabel = t('source.unread_dms', {
                   defaultValue: '{{count}} unread DM',
                   defaultValue_plural: '{{count}} unread DMs',
-                  count: unread,
+                  count: dms,
                 });
+                // #5254: name both parts when replies are counted.
+                const replyLabel = t('source.unread_replies', {
+                  defaultValue: '{{count}} unread reply',
+                  defaultValue_plural: '{{count}} unread replies',
+                  count: replies,
+                });
+                const label = replies === 0 ? dmLabel : dms === 0 ? replyLabel : `${dmLabel}, ${replyLabel}`;
                 return (
                   <span className="dashboard-unread-badge" title={label} aria-label={label}>
                     {unread > 99 ? '99+' : unread}

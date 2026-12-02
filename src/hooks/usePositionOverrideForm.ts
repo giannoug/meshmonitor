@@ -4,7 +4,8 @@
  * validate, and save through the caller's `onSave`. It sends nothing on the
  * mesh; the override lives in MeshMonitor.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useNumberInputScope } from '../components/common/numberInputScopeContext';
 import apiService from '../services/api';
@@ -31,6 +32,8 @@ export interface UsePositionOverrideFormOptions {
 export function usePositionOverrideForm({ isOpen, nodeId, nodeNum, onSave, onClose, protocol = 'meshtastic' }: UsePositionOverrideFormOptions) {
   const { t } = useTranslation();
   const sourceId = useResolvedSourceId();
+  // Optional: a moved node's zone (#6523) is re-read after a save.
+  const queryClient = useContext(QueryClientContext);
   const [enabled, setEnabled] = useState(false);
   const [isPrivate, setIsPrivate] = useState(false);
   const [latitude, setLatitude] = useState<string>('');
@@ -138,6 +141,8 @@ export function usePositionOverrideForm({ isOpen, nodeId, nodeNum, onSave, onClo
         altitude: enabled && altitude ? parseFloat(altitude) : undefined,
         isPrivate: enabled ? isPrivate : undefined,
       });
+      // The automatic time zone follows the position (#6523).
+      void queryClient?.invalidateQueries({ queryKey: ['nodeTimezone'] });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save position override');

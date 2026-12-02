@@ -1,6 +1,8 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSecurityDigest } from './useSecurityDigest';
+import { SecurityDigestPreview } from './SecurityDigestPreview';
+import previewStyles from './SecurityDigestPreview.module.css';
 
 interface SecurityDigestCardProps {
   sourceId: string | null | undefined;
@@ -17,6 +19,7 @@ export const SecurityDigestCard: React.FC<SecurityDigestCardProps> = ({ sourceId
   const {
     enabled, setEnabled, appriseUrl, setAppriseUrl, time, setTime, reportType, setReportType, suppressEmpty, setSuppressEmpty,
     format, setFormat, saving, sending, message, save, sendNow,
+    previewing, preview, setPreview, dirty, loadPreview,
   } = useSecurityDigest(sourceId);
 
   return (
@@ -86,8 +89,12 @@ export const SecurityDigestCard: React.FC<SecurityDigestCardProps> = ({ sourceId
           <button className="digest-send-btn" onClick={sendNow} disabled={sending || !appriseUrl}>
             {sending ? t('common.sending', 'Sending...') : t('security.digest_send_now', 'Send Now')}
           </button>
+          <button className={previewStyles.previewButton} onClick={loadPreview} disabled={previewing}>
+            {previewing ? t('security.digest_previewing', 'Loading preview...') : t('security.digest_preview', 'Preview')}
+          </button>
         </div>
         {message && <div className={`digest-message ${message.type}`}>{message.text}</div>}
+        {preview && <SecurityDigestPreview preview={preview} dirty={dirty} onClose={() => setPreview(null)} />}
       </div>
     </div>
   );

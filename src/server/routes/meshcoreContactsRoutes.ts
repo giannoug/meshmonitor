@@ -9,7 +9,9 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { MeshCoreDiscoverFilter, type MeshCoreDiscoverMode, type MeshCoreManager } from '../meshcoreManager.js';
+import { MeshCoreDiscoverFilter, MeshCoreDeviceType, type MeshCoreDiscoverMode, type MeshCoreManager, type ImportContactTokenResult } from '../meshcoreManager.js';
+import { gatherSuggesterInput, suggestPath } from '../services/meshcorePathSuggester.js';
+import { parseMeshCoreContactToken } from '../../utils/meshcoreContactToken.js';
 import {
   MAX_INTERVAL_MINUTES,
   MIN_INTERVAL_BETWEEN_REQUESTS_MS,
@@ -27,7 +29,6 @@ import {
   DEFAULT_INTERVAL_MINUTES as TIME_SYNC_DEFAULT_INTERVAL_MINUTES,
   MIN_INTERVAL_MINUTES as TIME_SYNC_MIN_INTERVAL_MINUTES,
   MAX_INTERVAL_MINUTES as TIME_SYNC_MAX_INTERVAL_MINUTES,
-  MIN_INTERVAL_BETWEEN_REQUESTS_MS as TIME_SYNC_MIN_INTERVAL_BETWEEN_REQUESTS_MS,
 } from '../services/meshcoreTimeSyncScheduler.js';
 import databaseService from '../../services/database.js';
 import { logger } from '../../utils/logger.js';
@@ -35,8 +36,10 @@ import { requireAuth, optionalAuth, requirePermission, hasPermission } from '../
 import { meshcoreDeviceLimiter } from '../middleware/rateLimiters.js';
 import meshcorePositionHistoryService from '../services/meshcorePositionHistoryService.js';
 import { isBogusPosition } from '../../utils/nullIsland.js';
-import { managerFor, isValidPublicKey, auditMeshcoreEvent, parseHexPathChain, requireMeshcoreTx, failIfTxDisabled, maskContactPositionsForViewOnMap } from './meshcoreRouteShared.js';
+import { managerFor, requestUserId, awaitManualMeshTxSlot, respondManualSlotFailure, manualTxOwnerKey, isValidPublicKey, auditMeshcoreEvent, parseHexPathChain, requireMeshcoreTx, failIfTxDisabled, maskContactPositionsForViewOnMap } from './meshcoreRouteShared.js';
 import { ok, fail } from '../utils/apiResponse.js';
+import type { ManualSlotOutcome } from './meshcoreRouteShared.js';
+import { isValidLoginRequestId } from '../services/meshcoreLoginProgress.js';
 import { newNodeAlertGate } from '../services/newNodeAlertGate.js';
 import {
   getMeshCoreNeighboursFetchRegistry,
@@ -49,7 +52,14 @@ import { extendRequestTimeout } from '../middleware/requestTimeout.js';
 import { recordMeshcoreCliHistory, cliRequester, cliErrorOutcome } from '../services/meshcoreCliHistoryService.js';
 import { applyMeshCorePositionOverridesForViewer } from '../utils/meshcorePositionOverride.js';
 import { MESHCORE_TRACE_SOCKET_TIMEOUT_MS } from '../constants/meshcoreFirmwareTimeout.js';
+import {
+  runTelemetryQueryCascade,
+  meshcoreContactHasKnownPath,
+  type TelemetryQueryCascadeResult,
+} from '../services/meshcoreTelemetryQueryCascade.js';
 
+// A manual poll may first wait up to 180 s for its mesh-TX slot (#6493), so
+// the poll/time-sync socket timeouts are that wait + the round trip + 10 s.
 // Radio round trips on these routes legitimately run past the 30s default
 // socket timeout; extend it per-route so the caller gets the real result
 // instead of a dropped-socket 504.
@@ -58,13 +68,18 @@ const PING_TIMEOUT_MS = MESHCORE_TRACE_SOCKET_TIMEOUT_MS;
 /** Remote neighbours query round trip over RF. */
 const NEIGHBOURS_TIMEOUT_MS = 120_000;
 /** Remote neighbours poll, scheduler-gated multi-hop round trip. */
-const NEIGHBOURS_POLL_TIMEOUT_MS = 120_000;
+const NEIGHBOURS_POLL_TIMEOUT_MS = 310_000;
 /** Remote time-sync round trip over RF. */
-const TIME_SYNC_TIMEOUT_MS = 120_000;
+const TIME_SYNC_TIMEOUT_MS = 310_000;
 /** Neighbours request via SendBinaryReq, multi-hop round trip. */
 const NEIGHBORS_REQUEST_TIMEOUT_MS = 120_000;
 /** Remote telemetry poll round trip over RF. */
-const TELEMETRY_POLL_TIMEOUT_MS = 90_000;
+const TELEMETRY_POLL_TIMEOUT_MS = 280_000;
+/**
+ * Telemetry query cascade (#6599): up to 180 s queue wait, then up to 4 tries
+ * of at most 45 s each (the `request_telemetry` bridge ceiling), plus 30 s.
+ */
+const TELEMETRY_QUERY_TIMEOUT_MS = 180_000 + 4 * 45_000 + 30_000;
 /** Node discovery (nearby/repeaters/sensors): multi-second scan window. */
 const DISCOVER_TIMEOUT_MS = 180_000;
 /** Region discovery: multi-second scan window, larger candidate set. */
@@ -814,6 +829,53 @@ router.put(
 );
 
 /**
+ * GET /api/sources/:id/meshcore/contacts/:publicKey/suggested-path (#6634)
+ *
+ * Suggest a DM path to this contact from the source's stored evidence: heard
+ * routes, neighbour lists, traces, learned contact paths and our own DM
+ * outcomes. Read-only: it sends nothing, and the UI applies a suggestion
+ * through PUT .../out-path. Companion sources only, because only a Companion
+ * can set an out path. Gated like that apply route (nodes:write).
+ */
+router.get(
+  '/contacts/:publicKey/suggested-path',
+  requireAuth(),
+  requirePermission('nodes', 'write', { sourceIdFrom: 'params.id' }),
+  async (req: Request, res: Response) => {
+    try {
+      const sourceId = (req.params as { id?: string }).id!;
+      const publicKey = req.params.publicKey;
+      if (!isValidPublicKey(publicKey)) {
+        return fail(res, 400, 'INVALID_PUBLIC_KEY', 'Invalid public key — must be 64-char hex');
+      }
+      const manager = managerFor(req, res);
+      if (manager.getDeviceType() !== MeshCoreDeviceType.COMPANION) {
+        return fail(res, 409, 'NOT_COMPANION', 'Path suggestions need a Companion device');
+      }
+      const localKey = manager.getLocalNode()?.publicKey ?? '';
+      const hashBytes = await manager.getDefaultPathHashSize();
+      const input = await gatherSuggesterInput(
+        {
+          getNodesBySource: (id) => databaseService.meshcore.getNodesBySource(id),
+          getHeardRouteSamples: (id, since, limit) => databaseService.meshcore.getHeardRouteSamples(id, since, limit),
+          getNeighbors: (ids, since) => databaseService.meshcore.getNeighbors(ids, since),
+          getResolvedLinks: (id, since, limit) => databaseService.meshcoreHopSnr.getResolvedLinks(id, since, limit),
+          getSettledDmAttempts: (id, since, limit) => databaseService.meshcoreDmPathAttempts.getSettledSince(id, since, limit),
+        },
+        sourceId,
+        localKey,
+        publicKey.toLowerCase(),
+        hashBytes,
+      );
+      return ok(res, suggestPath(input));
+    } catch (error) {
+      logger.error('[API] Error suggesting MeshCore path:', error);
+      return fail(res, 500, 'SUGGEST_PATH_FAILED', 'Failed to suggest a path');
+    }
+  },
+);
+
+/**
  * POST /api/sources/:id/meshcore/contacts/:publicKey/share
  *
  * Broadcast the contact's saved advert as a zero-hop frame so nearby nodes
@@ -910,6 +972,56 @@ router.delete(
 );
 
 /**
+ * Map an add-to-radio outcome onto the response envelope (#5349). Shared by
+ * add-to-device and the contact-share token import (#6370), so both answer
+ * the full-table confirm / favourites / table-full cases the same way.
+ */
+function sendAddContactResult(res: Response, result: ImportContactTokenResult): Response {
+  switch (result.status) {
+    case 'added':
+      return ok(res, result);
+    case 'already_on_device':
+      return ok(res, result);
+    case 'confirm_full':
+      return fail(
+        res,
+        409,
+        'CONTACT_TABLE_FULL_CONFIRM',
+        result.maxContacts === null
+          ? "Couldn't read how many contacts the radio can hold. If its list is full, adding may replace the oldest non-favourite contact (or the radio will refuse)."
+          : `The radio's contact list is full (${result.count}/${result.maxContacts}). Adding may replace the oldest non-favourite contact (or the radio will refuse).`,
+        { count: result.count, maxContacts: result.maxContacts },
+      );
+    case 'favorites_unprotected':
+      return fail(
+        res,
+        409,
+        'FAVORITES_NOT_PROTECTED',
+        'Not added: some favourites are not yet protected on the radio, so a full contact list could evict them. Try again once the radio has synced.',
+        { unprotected: result.unprotected },
+      );
+    case 'table_full':
+      return fail(
+        res,
+        409,
+        'CONTACT_TABLE_FULL',
+        "The radio refused: its contact list is full and it is not set to replace old contacts (or every contact is a favourite). In Settings, Radio contact list, turn on replacing the oldest non-favourite contact, or remove non-favourite contacts.",
+        { count: result.count, maxContacts: result.maxContacts },
+      );
+    case 'unknown_type':
+      return fail(res, 422, 'UNKNOWN_NODE_TYPE', 'The node type is unknown, so it cannot be added yet. Wait for it to advertise.');
+    case 'not_found':
+      return fail(res, 404, 'CONTACT_NOT_FOUND', 'Unknown node');
+    case 'self':
+      return fail(res, 400, 'CANNOT_IMPORT_SELF', "This is the radio's own contact");
+    case 'unavailable':
+      return fail(res, 409, 'COMPANION_NOT_CONNECTED', 'Adding contacts needs a connected Companion radio');
+    default:
+      return fail(res, 502, 'ADD_CONTACT_FAILED', result.error);
+  }
+}
+
+/**
  * POST /api/sources/:id/meshcore/contacts/:publicKey/add-to-device
  *
  * Add a node MeshMonitor knows about to the companion radio's own contact
@@ -945,46 +1057,7 @@ router.post(
         status: result.status,
         ...(result.status === 'added' ? { evicted: result.evicted } : {}),
       });
-      switch (result.status) {
-        case 'added':
-          return ok(res, result);
-        case 'already_on_device':
-          return ok(res, result);
-        case 'confirm_full':
-          return fail(
-            res,
-            409,
-            'CONTACT_TABLE_FULL_CONFIRM',
-            result.maxContacts === null
-              ? "Couldn't read how many contacts the radio can hold. If its list is full, adding may replace the oldest non-favourite contact (or the radio will refuse)."
-              : `The radio's contact list is full (${result.count}/${result.maxContacts}). Adding may replace the oldest non-favourite contact (or the radio will refuse).`,
-            { count: result.count, maxContacts: result.maxContacts },
-          );
-        case 'favorites_unprotected':
-          return fail(
-            res,
-            409,
-            'FAVORITES_NOT_PROTECTED',
-            'Not added: some favourites are not yet protected on the radio, so a full contact list could evict them. Try again once the radio has synced.',
-            { unprotected: result.unprotected },
-          );
-        case 'table_full':
-          return fail(
-            res,
-            409,
-            'CONTACT_TABLE_FULL',
-            "The radio refused: its contact list is full and it is not set to replace old contacts (or every contact is a favourite). In Settings, Radio contact list, turn on replacing the oldest non-favourite contact, or remove non-favourite contacts.",
-            { count: result.count, maxContacts: result.maxContacts },
-          );
-        case 'unknown_type':
-          return fail(res, 422, 'UNKNOWN_NODE_TYPE', 'The node type is unknown, so it cannot be added yet. Wait for it to advertise.');
-        case 'not_found':
-          return fail(res, 404, 'CONTACT_NOT_FOUND', 'Unknown node');
-        case 'unavailable':
-          return fail(res, 409, 'COMPANION_NOT_CONNECTED', 'Adding contacts needs a connected Companion radio');
-        default:
-          return fail(res, 502, 'ADD_CONTACT_FAILED', result.error);
-      }
+      return sendAddContactResult(res, result);
     } catch (error) {
       logger.error('[API] Error adding contact to device:', error);
       return fail(res, 500, 'ADD_CONTACT_FAILED', 'Failed to add contact to the radio');
@@ -1025,6 +1098,55 @@ router.get(
     } catch (error) {
       logger.error('[API] Error exporting contact:', error);
       res.status(500).json({ success: false, error: 'Failed to export contact' });
+    }
+  },
+);
+
+/**
+ * POST /api/sources/:id/meshcore/contacts/import-token
+ *
+ * Import a contact from a MeshCore One contact-share token (#6370),
+ * `<PUBKEYHEX:type:name>`, into the companion radio's contact table and this
+ * source's node list. The token has no advert or signature, so the contact
+ * gets a flood out-path; one the radio already holds is left as it is.
+ * Same `nodes:write` scoping, limiter and full-table confirm as add-to-device.
+ *
+ * Body: { token: string, confirmFull?: boolean }
+ *
+ * Mesh impact: serial/TCP write to the companion only, no RF — so, like
+ * add-to-device, no requireMeshcoreTx() gate.
+ */
+router.post(
+  '/contacts/import-token',
+  meshcoreDeviceLimiter,
+  requireAuth(),
+  requirePermission('nodes', 'write', { sourceIdFrom: 'params.id' }),
+  async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { token?: unknown; confirmFull?: unknown };
+      const token = typeof body.token === 'string' ? parseMeshCoreContactToken(body.token) : null;
+      if (!token) {
+        return fail(
+          res,
+          400,
+          'INVALID_CONTACT_TOKEN',
+          'Expected a contact token <PUBLICKEY:type:name> with a 64-character hex key, type 1 (Companion), 2 (Repeater) or 3 (Room), and a name',
+        );
+      }
+      const confirmFull = body.confirmFull === true;
+      const result = await managerFor(req, res).importContactFromToken(token, { confirmFull });
+      auditMeshcoreEvent(req, 'meshcore_contact_import_token', 'configuration', {
+        sourceId: req.params.id,
+        publicKey: token.publicKey,
+        advType: token.type,
+        confirmFull,
+        status: result.status,
+        ...(result.status === 'added' ? { evicted: result.evicted } : {}),
+      });
+      return sendAddContactResult(res, result);
+    } catch (error) {
+      logger.error('[API] Error importing contact token:', error);
+      return fail(res, 500, 'ADD_CONTACT_FAILED', 'Failed to import the contact');
     }
   },
 );
@@ -1176,33 +1298,55 @@ export type MeshCoreTelemetryPollOutcome =
   | { kind: 'not_connected' }
   | { kind: 'scheduler_unavailable' }
   | { kind: 'rate_limited'; retryAfterSecs: number }
-  | { kind: 'polled'; written: number; sources: string[] };
+  | { kind: 'polled'; written: number; sources: string[]; waitedSecs: number }
+  | { kind: 'slot'; outcome: ManualSlotOutcome };
 
 /**
  * One manual remote-telemetry poll for a MeshCore node, outside the scheduler
  * cadence (#3674). Shared by the UI poll route and the v1
  * `actions/request-telemetry` handler (#6263), so both hit the same per-source
- * 60 s mesh-TX gate (the scheduler's own primitive) and stamp `recordMeshTx`
- * BEFORE the request goes out. Throws what the manager throws (TxDisabledError).
+ * 60 s mesh-TX gate (the scheduler's own primitive).
+ *
+ * With `queue`, the poll takes the next slot through the manual queue (#6493):
+ * `wait` queues, otherwise it claims at once or answers `rate_limited`. A
+ * non-granted slot comes back as `{ kind: 'slot', outcome }` for the caller to
+ * answer, and NOTHING is marked or sent. The grant stamps the floor, and the
+ * per-node request clock is marked only after it. Without `queue` the legacy
+ * floor check and stamp apply. Throws what the manager throws (TxDisabledError).
  */
 export async function pollMeshCoreNodeTelemetry(opts: {
   manager: MeshCoreManager;
   sourceId: string;
   publicKey: string;
   type: 'status' | 'lpp';
+  queue?: { req: Request; res: Response; wait: boolean };
 }): Promise<MeshCoreTelemetryPollOutcome> {
-  const { manager, sourceId, publicKey, type } = opts;
+  const { manager, sourceId, publicKey, type, queue } = opts;
   if (!manager.isConnected()) return { kind: 'not_connected' };
 
   const scheduler = getMeshCoreRemoteTelemetryScheduler();
   if (!scheduler) return { kind: 'scheduler_unavailable' };
 
-  // Per-source 60s mesh-TX gate: a manual poll can't flood the air or collide
-  // with a scheduled request already in flight on this source.
-  const lastTx = manager.getLastMeshTxAt();
-  const sinceLastTx = Date.now() - lastTx;
-  if (lastTx > 0 && sinceLastTx < MIN_INTERVAL_BETWEEN_REQUESTS_MS) {
-    return { kind: 'rate_limited', retryAfterSecs: Math.ceil((MIN_INTERVAL_BETWEEN_REQUESTS_MS - sinceLastTx) / 1000) };
+  let now = Date.now();
+  let waitedSecs = 0;
+  if (queue) {
+    const slot = await awaitManualMeshTxSlot(queue.req, queue.res, manager, {
+      action: 'telemetry', publicKey, wait: queue.wait,
+    });
+    if (slot.kind !== 'granted') {
+      if (slot.kind === 'rate_limited') return { kind: 'rate_limited', retryAfterSecs: slot.retryAfterSecs };
+      return { kind: 'slot', outcome: slot };
+    }
+    now = slot.grantedAt;
+    waitedSecs = slot.waitedSecs;
+  } else {
+    // Per-source 60s mesh-TX gate: a manual poll can't flood the air or collide
+    // with a scheduled request already in flight on this source.
+    const lastTx = manager.getLastMeshTxAt();
+    const sinceLastTx = now - lastTx;
+    if (lastTx > 0 && sinceLastTx < MIN_INTERVAL_BETWEEN_REQUESTS_MS) {
+      return { kind: 'rate_limited', retryAfterSecs: Math.ceil((MIN_INTERVAL_BETWEEN_REQUESTS_MS - sinceLastTx) / 1000) };
+    }
   }
 
   // Load the persisted node (if any) so the scheduler can classify advType for
@@ -1210,17 +1354,17 @@ export async function pollMeshCoreNodeTelemetry(opts: {
   const node = await databaseService.meshcore.getNodeByPublicKeyAndSource(publicKey, sourceId);
 
   // Stamp before issuing so the gate applies regardless of result and the
-  // scheduler's fair-rotation clock advances too.
-  const now = Date.now();
-  manager.recordMeshTx(now);
+  // scheduler's fair-rotation clock advances too. The queue grant already
+  // stamped the floor; the legacy path stamps here.
+  if (!queue) manager.recordMeshTx(now);
   await databaseService.meshcore.markTelemetryRequested(sourceId, publicKey, now);
 
   const result = await scheduler.requestTelemetryForNode(
     manager,
-    { publicKey, advType: node?.advType ?? null },
+    { publicKey, advType: node?.advType ?? null, name: node?.name ?? null },
     { includeStatus: type === 'status', includeLpp: type === 'lpp' },
   );
-  return { kind: 'polled', written: result.written, sources: result.sources };
+  return { kind: 'polled', written: result.written, sources: result.sources, waitedSecs };
 }
 
 /**
@@ -1260,7 +1404,12 @@ router.post(
 
       const outcome = await pollMeshCoreNodeTelemetry({
         manager: managerFor(req, res), sourceId, publicKey, type,
+        queue: { req, res, wait: req.body?.wait !== false },
       });
+      if (outcome.kind === 'slot') {
+        respondManualSlotFailure(res, outcome.outcome);
+        return;
+      }
       if (outcome.kind === 'not_connected') {
         return res.status(409).json({ success: false, error: 'MeshCore source is not connected' });
       }
@@ -1269,21 +1418,141 @@ router.post(
       }
       if (outcome.kind === 'rate_limited') {
         res.set('Retry-After', String(outcome.retryAfterSecs));
-        return res.status(429).json({
-          success: false,
-          error: `Too soon since last mesh transmission; retry in ${outcome.retryAfterSecs}s`,
+        return fail(res, 429, 'RATE_LIMITED', `Too soon since last mesh transmission; retry in ${outcome.retryAfterSecs}s`, {
           retryAfterSecs: outcome.retryAfterSecs,
+          retryAfterSeconds: outcome.retryAfterSecs,
         });
       }
 
       res.json({
         success: true,
-        data: { type, written: outcome.written, sources: outcome.sources },
+        data: { type, written: outcome.written, sources: outcome.sources, waitedSecs: outcome.waitedSecs },
       });
     } catch (error) {
       if (failIfTxDisabled(res, error)) return;
       logger.error('[API] Error polling node telemetry:', error);
       res.status(500).json({ success: false, error: 'Telemetry poll failed' });
+    }
+  },
+);
+
+export type MeshCoreTelemetryQueryOutcome =
+  | { kind: 'not_connected' }
+  | { kind: 'scheduler_unavailable' }
+  | { kind: 'slot'; outcome: ManualSlotOutcome }
+  | ({ kind: 'queried'; type: 'status' | 'lpp'; waitedSecs: number } & TelemetryQueryCascadeResult);
+
+/**
+ * Ask one MeshCore node for telemetry with the #6599 retry cascade: up to 3
+ * direct tries on the known path, then a path reset and 1 flood
+ * (`runTelemetryQueryCascade`). The WHOLE cascade runs under ONE manual
+ * mesh-TX slot (#6493). The grant stamps the floor before try 1; every later
+ * try re-stamps it, so the 60 s gap to the next manual or scheduled send runs
+ * from the cascade's last packet. Stops before the next try when the client
+ * went away or the source disconnected.
+ *
+ * One request per try: `status` for a repeater / room server (answers with no
+ * login), `lpp` for everything else. Reuses the scheduler's
+ * `requestTelemetryForNode`, so rows land exactly as a manual poll's do.
+ */
+export async function queryMeshCoreNodeTelemetry(opts: {
+  manager: MeshCoreManager;
+  sourceId: string;
+  publicKey: string;
+  req: Request;
+  res: Response;
+}): Promise<MeshCoreTelemetryQueryOutcome> {
+  const { manager, sourceId, publicKey, req, res } = opts;
+  if (!manager.isConnected()) return { kind: 'not_connected' };
+  const scheduler = getMeshCoreRemoteTelemetryScheduler();
+  if (!scheduler) return { kind: 'scheduler_unavailable' };
+
+  let clientGone = false;
+  res.on('close', () => {
+    if (!res.writableFinished) clientGone = true;
+  });
+
+  const slot = await awaitManualMeshTxSlot(req, res, manager, { action: 'telemetry', publicKey, wait: true });
+  if (slot.kind !== 'granted') return { kind: 'slot', outcome: slot };
+
+  const node = await databaseService.meshcore.getNodeByPublicKeyAndSource(publicKey, sourceId);
+  const advType = node?.advType ?? manager.getContact(publicKey)?.advType ?? null;
+  const type: 'status' | 'lpp' = advType === 2 || advType === 3 ? 'status' : 'lpp';
+  await databaseService.meshcore.markTelemetryRequested(sourceId, publicKey, slot.grantedAt);
+
+  const result = await runTelemetryQueryCascade({
+    hasKnownPath: () => meshcoreContactHasKnownPath(manager.getContact(publicKey)),
+    attempt: () =>
+      scheduler.requestTelemetryForNode(
+        manager,
+        { publicKey, advType, name: node?.name ?? null },
+        { includeStatus: type === 'status', includeLpp: type === 'lpp' },
+      ),
+    resetPath: () => manager.resetContactPath(publicKey),
+    beforeRetry: () => manager.recordMeshTx(Date.now()),
+    shouldContinue: () => !clientGone && manager.isConnected(),
+  });
+  logger.debug(
+    `[API] MeshCore telemetry query ${publicKey.substring(0, 12)}… on ${sourceId}: ` +
+    `${result.attempts.map((a) => `${a.route}:${a.written}`).join(', ') || 'no tries'}` +
+    `${result.pathReset ? ' (path reset)' : ''}`,
+  );
+  return { kind: 'queried', type, waitedSecs: slot.waitedSecs, ...result };
+}
+
+/**
+ * POST /api/sources/:id/meshcore/nodes/:publicKey/telemetry/query
+ *
+ * The Dashboard Add Widget "query this node" action (#6599): the retry
+ * cascade above, answered once the node replied or every try ran out.
+ * Body: `{ requestId? }` (queue position via GET /tx-queue/:requestId).
+ * Same gates as the manual poll: `nodes:read` on this source, the MeshCore
+ * TX guard, and `meshcoreDeviceLimiter`.
+ *
+ * Airtime: at most 4 request packets (3 direct + 1 flood) plus their replies;
+ * a contact with no known path sends 1 flood only.
+ */
+router.post(
+  '/nodes/:publicKey/telemetry/query',
+  extendRequestTimeout(TELEMETRY_QUERY_TIMEOUT_MS),
+  meshcoreDeviceLimiter,
+  requireAuth(),
+  // nodes:read on purpose, matching /telemetry/poll: a user-initiated read
+  // that happens to transmit. Airtime is bounded by the manual-TX queue slot,
+  // the limiter above and requireMeshcoreTx, not by the permission.
+  requirePermission('nodes', 'read', { sourceIdFrom: 'params.id' }),
+  requireMeshcoreTx(),
+  async (req: Request, res: Response) => {
+    try {
+      const sourceId = (req.params as { id: string }).id;
+      const { publicKey } = req.params;
+      if (!isValidPublicKey(publicKey)) {
+        return fail(res, 400, 'INVALID_INPUT', 'Invalid public key format (expected 64-character hex string)');
+      }
+      const outcome = await queryMeshCoreNodeTelemetry({ manager: managerFor(req, res), sourceId, publicKey, req, res });
+      if (outcome.kind === 'slot') {
+        respondManualSlotFailure(res, outcome.outcome);
+        return;
+      }
+      if (outcome.kind === 'not_connected') {
+        return fail(res, 409, 'SOURCE_NOT_CONNECTED', 'MeshCore source is not connected');
+      }
+      if (outcome.kind === 'scheduler_unavailable') {
+        return fail(res, 503, 'SCHEDULER_UNAVAILABLE', 'Telemetry scheduler unavailable');
+      }
+      if (res.headersSent || res.writableEnded) return;
+      ok(res, {
+        type: outcome.type,
+        written: outcome.written,
+        sources: outcome.sources,
+        attempts: outcome.attempts,
+        pathReset: outcome.pathReset,
+        waitedSecs: outcome.waitedSecs,
+      });
+    } catch (error) {
+      if (failIfTxDisabled(res, error)) return;
+      logger.error('[API] Error querying node telemetry:', error);
+      fail(res, 500, 'INTERNAL_ERROR', 'Telemetry query failed');
     }
   },
 );
@@ -1463,38 +1732,29 @@ router.post(
         return res.status(409).json({ success: false, error: 'MeshCore source is not connected' });
       }
 
-      // Per-source 60s mesh-TX gate — the same primitive the scheduler uses,
-      // so a manual poll can't flood the air or collide with a scheduled
-      // request already in flight on this source.
-      const lastTx = manager.getLastMeshTxAt();
-      const sinceLastTx = Date.now() - lastTx;
-      if (lastTx > 0 && sinceLastTx < NEIGHBOURS_MIN_INTERVAL_BETWEEN_REQUESTS_MS) {
-        const retryAfterSecs = Math.ceil((NEIGHBOURS_MIN_INTERVAL_BETWEEN_REQUESTS_MS - sinceLastTx) / 1000);
-        res.set('Retry-After', String(retryAfterSecs));
-        return res.status(429).json({
-          success: false,
-          error: `Too soon since last mesh transmission; retry in ${retryAfterSecs}s`,
-          retryAfterSecs,
-        });
+      // Take the next mesh-TX slot (#6493): queues behind other manual
+      // requests, or with `wait:false` claims at once / answers 429. The grant
+      // stamps the floor, and the node is marked only after it.
+      const slot = await awaitManualMeshTxSlot(req, res, manager, {
+        action: 'neighbours', publicKey, wait: req.body?.wait !== false,
+      });
+      if (slot.kind !== 'granted') {
+        respondManualSlotFailure(res, slot);
+        return;
       }
-
-      // Stamp before issuing so the gate applies regardless of result and the
-      // scheduler's fair-rotation clock advances too.
-      const now = Date.now();
-      manager.recordMeshTx(now);
-      await databaseService.meshcore.markNeighborsRequested(sourceId, publicKey, now);
+      await databaseService.meshcore.markNeighborsRequested(sourceId, publicKey, slot.grantedAt);
 
       const result = await manager.pollNeighborsAndStore(publicKey);
       if (!result) {
         return res.json({
           success: true,
-          data: { total: 0, written: 0, notSupported: true },
+          data: { total: 0, written: 0, notSupported: true, waitedSecs: slot.waitedSecs },
         });
       }
 
       res.json({
         success: true,
-        data: { total: result.total, written: result.written },
+        data: { total: result.total, written: result.written, waitedSecs: slot.waitedSecs },
       });
     } catch (error) {
       if (failIfTxDisabled(res, error)) return;
@@ -1503,12 +1763,6 @@ router.post(
     }
   },
 );
-
-/** The caller's user id: session login or API token (both set `req.user`). */
-function requestUserId(req: Request): number | null {
-  const id = (req.user as { id?: unknown } | undefined)?.id ?? req.session?.userId;
-  return typeof id === 'number' ? id : null;
-}
 
 /**
  * POST /api/sources/:id/meshcore/nodes/:publicKey/neighbours/fetch
@@ -1568,16 +1822,27 @@ router.post(
       }
       const { handle } = started;
 
-      // Advance the scheduler's clock for this node too, so autopoll does not
-      // re-ask a node we are reading in full right now.
-      await databaseService.meshcore.markNeighborsRequested(sourceId, publicKey, Date.now());
-
+      // Page 1 takes the next mesh-TX slot with priority (#6493) and, once
+      // granted, advances the scheduler's clock for this node so autopoll does
+      // not re-ask a node we are reading in full right now. A superseded or
+      // cancelled page 1 leaves that clock alone.
       void manager
         .fetchAndStoreNeighbours(publicKey, {
           mode: 'manual',
           signal: handle.signal,
           onProgress: handle.onProgress,
           minIntervalMs: NEIGHBOURS_MIN_INTERVAL_BETWEEN_REQUESTS_MS,
+          manualSlot: {
+            ownerKey: manualTxOwnerKey(req),
+            requestId,
+            onGranted: async (grantedAt) => {
+              try {
+                await databaseService.meshcore.markNeighborsRequested(sourceId, publicKey, grantedAt);
+              } catch (err) {
+                logger.warn('[API] Could not mark neighbours requested:', err);
+              }
+            },
+          },
         })
         .then((summary) => handle.finish(summary))
         .catch((err: unknown) => {
@@ -1601,6 +1866,26 @@ router.post(
     }
   },
 );
+
+/**
+ * GET /api/sources/:id/meshcore/tx-queue/:requestId
+ *
+ * Queue position of a manual MeshCore action that is waiting for the next
+ * mesh-TX slot (#6493): `{ position, depth, startsInSecs, action, publicKey }`.
+ * Owner and source scoped (the owner is the user, session or API token alike);
+ * anyone else, an unknown id, or a request that is no longer queued gets 404.
+ * requireAuth() only: it never touches the radio and reveals only the
+ * caller's own entry plus the queue depth.
+ */
+router.get('/tx-queue/:requestId', requireAuth(), (req: Request, res: Response) => {
+  const { requestId } = req.params as { requestId: string };
+  if (requestUserId(req) === null || !isValidLoginRequestId(requestId)) {
+    return fail(res, 404, 'MESH_TX_REQUEST_NOT_FOUND', 'No such queued request');
+  }
+  const status = managerFor(req, res).getManualMeshTxStatus(manualTxOwnerKey(req), requestId);
+  if (!status) return fail(res, 404, 'MESH_TX_REQUEST_NOT_FOUND', 'No such queued request');
+  return ok(res, status);
+});
 
 /**
  * GET /api/sources/:id/meshcore/nodes/:publicKey/neighbours/fetch/:requestId
@@ -1930,23 +2215,16 @@ router.post(
         return res.status(409).json({ success: false, error: 'MeshCore source is not connected' });
       }
 
-      // Per-source 60s mesh-TX gate — the same primitive the scheduler uses.
-      const lastTx = manager.getLastMeshTxAt();
-      const sinceLastTx = Date.now() - lastTx;
-      if (lastTx > 0 && sinceLastTx < TIME_SYNC_MIN_INTERVAL_BETWEEN_REQUESTS_MS) {
-        const retryAfterSecs = Math.ceil((TIME_SYNC_MIN_INTERVAL_BETWEEN_REQUESTS_MS - sinceLastTx) / 1000);
-        res.set('Retry-After', String(retryAfterSecs));
-        return res.status(429).json({
-          success: false,
-          error: `Too soon since last mesh transmission; retry in ${retryAfterSecs}s`,
-          retryAfterSecs,
-        });
+      // Take the next mesh-TX slot (#6493). A superseded, timed-out or
+      // aborted request sends nothing and writes no CLI-history row.
+      const slot = await awaitManualMeshTxSlot(req, res, manager, {
+        action: 'time-sync', publicKey, wait: req.body?.wait !== false,
+      });
+      if (slot.kind !== 'granted') {
+        respondManualSlotFailure(res, slot);
+        return;
       }
-
-      // Stamp before issuing so the gate applies regardless of result and the
-      // scheduler's fair-rotation clock advances too.
-      const now = Date.now();
-      manager.recordMeshTx(now);
+      const now = slot.grantedAt;
       await databaseService.meshcore.markTimeSyncRequested(sourceId, publicKey, now);
 
       const result = await manager.syncNodeTime(publicKey);
@@ -1996,7 +2274,7 @@ router.post(
 
       res.json({
         success: true,
-        data: { reply: result.reply, elapsedMs: result.elapsedMs, syncedAt: now },
+        data: { reply: result.reply, elapsedMs: result.elapsedMs, syncedAt: now, waitedSecs: slot.waitedSecs },
       });
     } catch (error) {
       if (failIfTxDisabled(res, error)) return;
@@ -2128,152 +2406,6 @@ router.post(
         return fail(res, 409, 'REMOTE_CLI_UNAVAILABLE', msg);
       }
       fail(res, 502, 'REMOTE_CLI_FAILED', msg);
-    }
-  },
-);
-
-/**
- * Location override for one MeshCore contact (#5842), parity with the
- * Meshtastic `/api/nodes/:nodeId/position-override` routes.
- *
- * MeshMonitor-only: the override lives in `meshcore_nodes` (migration 206)
- * and nothing is sent to the radio, so a Companion and a Repeater source
- * behave the same and the routes do not need a connection. Advert ingest
- * keeps writing the advert `latitude`/`longitude`; read sides apply the
- * override over them (`src/server/utils/meshcorePositionOverride.ts`).
- *
- * Editing takes the same per-source permission as the Meshtastic route,
- * `nodes:write` on the source, behind `requireAuth()` like every MeshCore
- * write route (so the anonymous account cannot edit it). Reading takes `nodes:read`; the coordinates
- * additionally need `nodes:viewOnMap`, and a private override's coordinates
- * need `nodes_private:read`, both on this source.
- */
-router.get(
-  '/nodes/:publicKey/position-override',
-  optionalAuth(),
-  requirePermission('nodes', 'read', { sourceIdFrom: 'params.id' }),
-  async (req: Request, res: Response) => {
-    try {
-      const sourceId = (req.params as { id: string }).id;
-      const { publicKey } = req.params;
-      if (!isValidPublicKey(publicKey)) {
-        return fail(res, 400, 'INVALID_PUBLIC_KEY', 'Invalid public key format (expected 64-character hex string)');
-      }
-      const override = await databaseService.meshcore.getNodePositionOverride(sourceId, publicKey);
-      const data = {
-        publicKey,
-        enabled: override?.enabled ?? false,
-        isPrivate: override?.isPrivate ?? false,
-        latitude: override?.latitude,
-        longitude: override?.longitude,
-        altitude: override?.altitude,
-      };
-      const user = req.user ?? null;
-      const canViewOnMap = !!user && await hasPermission(user, 'nodes', 'viewOnMap', sourceId);
-      const canViewPrivate = !!user && await hasPermission(user, 'nodes_private', 'read', sourceId);
-      if (!canViewOnMap || (data.isPrivate && !canViewPrivate)) {
-        delete data.latitude;
-        delete data.longitude;
-        delete data.altitude;
-      }
-      return ok(res, data);
-    } catch (error) {
-      logger.error('[API] Error reading MeshCore position override:', error);
-      return fail(res, 500, 'INTERNAL_ERROR', 'Failed to get position override');
-    }
-  },
-);
-
-router.post(
-  '/nodes/:publicKey/position-override',
-  requireAuth(),
-  requirePermission('nodes', 'write', { sourceIdFrom: 'params.id' }),
-  async (req: Request, res: Response) => {
-    try {
-      const sourceId = (req.params as { id: string }).id;
-      const { publicKey } = req.params;
-      if (!isValidPublicKey(publicKey)) {
-        return fail(res, 400, 'INVALID_PUBLIC_KEY', 'Invalid public key format (expected 64-character hex string)');
-      }
-      const { enabled, latitude, longitude, altitude, isPrivate } = req.body ?? {};
-      if (typeof enabled !== 'boolean') {
-        return fail(res, 400, 'INVALID_PARAMETER_TYPE', 'enabled must be a boolean');
-      }
-      if (isPrivate !== undefined && typeof isPrivate !== 'boolean') {
-        return fail(res, 400, 'INVALID_PARAMETER_TYPE', 'isPrivate must be a boolean');
-      }
-      if (enabled) {
-        if (typeof latitude !== 'number' || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
-          return fail(res, 400, 'INVALID_LATITUDE', 'Latitude must be a number between -90 and 90');
-        }
-        if (typeof longitude !== 'number' || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
-          return fail(res, 400, 'INVALID_LONGITUDE', 'Longitude must be a number between -180 and 180');
-        }
-        if (altitude !== undefined && altitude !== null && (typeof altitude !== 'number' || !Number.isFinite(altitude))) {
-          return fail(res, 400, 'INVALID_ALTITUDE', 'Altitude must be a number');
-        }
-      }
-
-      // The node must be known to this source: a stored row, or a live contact.
-      // A live-only contact gets its identity row first, so the override does
-      // not land on a nameless stub (mirrors the favorite route).
-      const existing = await databaseService.meshcore.getNodeByPublicKeyAndSource(publicKey, sourceId);
-      if (!existing) {
-        const contact = managerFor(req, res).getContact(publicKey);
-        if (!contact) {
-          return fail(res, 404, 'NODE_NOT_FOUND', 'Node not found on this source');
-        }
-        await databaseService.meshcore.upsertNode(
-          {
-            publicKey,
-            name: contact.advName ?? contact.name ?? null,
-            advType: contact.advType ?? null,
-            lastHeard: contact.lastSeen ?? null,
-          },
-          sourceId,
-        );
-      }
-
-      await databaseService.meshcore.setNodePositionOverride(sourceId, publicKey, {
-        enabled,
-        latitude: enabled ? latitude : null,
-        longitude: enabled ? longitude : null,
-        altitude: enabled && typeof altitude === 'number' ? altitude : null,
-        isPrivate: enabled ? isPrivate === true : false,
-      });
-
-      return ok(res, {
-        publicKey,
-        sourceId,
-        enabled,
-        latitude: enabled ? latitude : null,
-        longitude: enabled ? longitude : null,
-        altitude: enabled && typeof altitude === 'number' ? altitude : null,
-        isPrivate: enabled ? isPrivate === true : false,
-      });
-    } catch (error) {
-      logger.error('[API] Error setting MeshCore position override:', error);
-      return fail(res, 500, 'INTERNAL_ERROR', 'Failed to set position override');
-    }
-  },
-);
-
-router.delete(
-  '/nodes/:publicKey/position-override',
-  requireAuth(),
-  requirePermission('nodes', 'write', { sourceIdFrom: 'params.id' }),
-  async (req: Request, res: Response) => {
-    try {
-      const sourceId = (req.params as { id: string }).id;
-      const { publicKey } = req.params;
-      if (!isValidPublicKey(publicKey)) {
-        return fail(res, 400, 'INVALID_PUBLIC_KEY', 'Invalid public key format (expected 64-character hex string)');
-      }
-      await databaseService.meshcore.clearNodePositionOverride(sourceId, publicKey);
-      return ok(res, { publicKey, sourceId, enabled: false });
-    } catch (error) {
-      logger.error('[API] Error clearing MeshCore position override:', error);
-      return fail(res, 500, 'INTERNAL_ERROR', 'Failed to clear position override');
     }
   },
 );

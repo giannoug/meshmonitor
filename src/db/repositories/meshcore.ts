@@ -4,12 +4,13 @@
  * Handles MeshCore node and message database operations.
  * Supports SQLite, PostgreSQL, and MySQL through Drizzle ORM.
  */
-import { eq, ne, asc, desc, sql, isNull, isNotNull, and, or, lt, gte, inArray, type SQL } from 'drizzle-orm';
+import { eq, ne, asc, desc, sql, isNull, isNotNull, and, or, lt, gt, gte, inArray, type SQL } from 'drizzle-orm';
 import { BaseRepository, DrizzleDatabase, ALL_SOURCES, type SourceScope } from './base.js';
 import { DatabaseType } from '../types.js';
 import { likeContains } from './likeSearch.js';
 import { shouldDiscardPosition } from '../../utils/nullIsland.js';
 import { sanitizeMeshCoreName } from '../../utils/meshcoreName.js';
+import { applyMeshCoreNodeNameSanitizer } from '../../utils/nodeNameSanitizerRuntime.js';
 import { getDiscardInvalidPositions } from '../../utils/positionIngestConfig.js';
 import { isFutureDriftedMeshCoreTimeMs } from '../../utils/meshcoreTimestamp.js';
 import { resolveFirstHeard } from '../../utils/firstHeard.js';
@@ -35,6 +36,8 @@ const OVERRIDE_KEYS = [
   'longitudeOverride',
   'altitudeOverride',
   'positionOverrideIsPrivate',
+  // #6523: the Timezone Override has its own writer too.
+  'timezoneOverride',
 ] as const;
 
 /**
@@ -181,6 +184,8 @@ export interface DbMeshCoreNode {
   longitudeOverride?: number | null;
   altitudeOverride?: number | null;
   positionOverrideIsPrivate?: boolean | null;
+  /** #6523 (migration 247): IANA Timezone Override; null = automatic. `upsertNode` never writes it. */
+  timezoneOverride?: string | null;
   batteryMv?: number | null;
   uptimeSecs?: number | null;
   rssi?: number | null;
@@ -538,6 +543,8 @@ export interface RoomSyncConfigRow {
   /** Consecutive failed syncs; reset to 0 by any success. */
   failureCount: number;
   lastError: RoomSyncFailureReason | null;
+  /** Last "Clear stored posts & re-sync" (epoch ms), or null (#6579). */
+  lastClearAt: number | null;
 }
 
 export class MeshCoreRepository extends BaseRepository {
@@ -794,6 +801,11 @@ export class MeshCoreRepository extends BaseRepository {
       }
     }
 
+    // #6382: opt-in node-name anti-spam. Every MeshCore name write (companion
+    // contacts and adverts, repeater syncs, MeshCore MQTT) lands here. A no-op
+    // when the feature is off or for this source's own node.
+    node = applyMeshCoreNodeNameSanitizer(node, sourceId, existing?.isLocalNode === true);
+
     // #5842: the location override has its own writer. An ingest caller that
     // spreads a stored row back in must not rewrite (or clear) it here.
     if (OVERRIDE_KEYS.some((k) => k in node)) {
@@ -942,6 +954,50 @@ export class MeshCoreRepository extends BaseRepository {
       return { inserted: true };
     }
     return { inserted: false };
+  }
+
+  /**
+   * One page of MeshCore node names across every source, ordered by
+   * (sourceId, publicKey), for the node-name anti-spam re-scan (#6382).
+   */
+  async listNodeNamesPage(
+    after: { sourceId: string; publicKey: string } | null,
+    limit: number,
+  ): Promise<Array<{ publicKey: string; sourceId: string; name: string | null; isLocalNode: boolean }>> {
+    const { meshcoreNodes } = this.tables;
+    const where = after
+      ? or(
+          gt(meshcoreNodes.sourceId, after.sourceId),
+          and(eq(meshcoreNodes.sourceId, after.sourceId), gt(meshcoreNodes.publicKey, after.publicKey)),
+        )
+      : undefined;
+    const rows = await this.db
+      .select({
+        publicKey: meshcoreNodes.publicKey,
+        sourceId: meshcoreNodes.sourceId,
+        name: meshcoreNodes.name,
+        isLocalNode: meshcoreNodes.isLocalNode,
+      })
+      .from(meshcoreNodes)
+      .where(where)
+      .orderBy(asc(meshcoreNodes.sourceId), asc(meshcoreNodes.publicKey))
+      .limit(limit);
+    return rows.map((r: { publicKey: string; sourceId: string | null; name: string | null; isLocalNode: unknown }) => ({
+      publicKey: r.publicKey,
+      sourceId: r.sourceId ?? '',
+      name: r.name ?? null,
+      isLocalNode: r.isLocalNode === true || r.isLocalNode === 1,
+    }));
+  }
+
+  /** Overwrite one row's name (#6382 re-scan). Records no rename history. */
+  async setNodeName(publicKey: string, sourceId: string, name: string): Promise<void> {
+    if (!sourceId) throw new Error('MeshCoreRepository.setNodeName requires a sourceId');
+    const { meshcoreNodes } = this.tables;
+    await this.db
+      .update(meshcoreNodes)
+      .set({ name, updatedAt: this.now() })
+      .where(and(eq(meshcoreNodes.publicKey, publicKey), eq(meshcoreNodes.sourceId, sourceId)));
   }
 
   /**
@@ -1218,6 +1274,25 @@ export class MeshCoreRepository extends BaseRepository {
       createdAt: now,
       updatedAt: now,
     });
+  }
+
+  /**
+   * Set or clear (`null`) the per-node Timezone Override (#6523) for one
+   * (sourceId, publicKey) node. MeshMonitor-only. Updates an existing row
+   * only; returns false when the node has no row on this source.
+   */
+  async setNodeTimezoneOverride(sourceId: string, publicKey: string, timeZone: string | null): Promise<boolean> {
+    if (!sourceId) {
+      throw new Error('MeshCoreRepository.setNodeTimezoneOverride requires a sourceId');
+    }
+    const existing = await this.getNodeByPublicKeyAndSource(publicKey, sourceId);
+    if (!existing) return false;
+    const { meshcoreNodes } = this.tables;
+    await this.db
+      .update(meshcoreNodes)
+      .set({ timezoneOverride: timeZone, updatedAt: this.now() })
+      .where(and(eq(meshcoreNodes.publicKey, publicKey), this.withSourceScope(meshcoreNodes, sourceId)));
+    return true;
   }
 
   /**
@@ -1635,6 +1710,7 @@ export class MeshCoreRepository extends BaseRepository {
         roomSyncIntervalMinutes: meshcoreNodes.roomSyncIntervalMinutes,
         roomSyncFailureCount: meshcoreNodes.roomSyncFailureCount,
         roomSyncLastError: meshcoreNodes.roomSyncLastError,
+        lastRoomClearAt: meshcoreNodes.lastRoomClearAt,
       })
       .from(meshcoreNodes)
       .where(and(eq(meshcoreNodes.publicKey, publicKey), eq(meshcoreNodes.sourceId, sourceId)));
@@ -1643,6 +1719,7 @@ export class MeshCoreRepository extends BaseRepository {
       roomSyncIntervalMinutes: number | null;
       roomSyncFailureCount: number | null;
       roomSyncLastError: string | null;
+      lastRoomClearAt: number | null;
     }>;
     if (rows.length === 0) return null;
     const row = rows[0];
@@ -1651,7 +1728,39 @@ export class MeshCoreRepository extends BaseRepository {
       intervalMinutes: row.roomSyncIntervalMinutes ?? 60,
       failureCount: row.roomSyncFailureCount ?? 0,
       lastError: (row.roomSyncLastError as RoomSyncFailureReason | null) ?? null,
+      lastClearAt: row.lastRoomClearAt ?? null,
     };
+  }
+
+  /**
+   * Last "Clear stored posts & re-sync" on this room from this source (#6579),
+   * epoch ms, or null. Read from the database on every check so the cooldown
+   * survives a restart and cannot be re-armed by a settings save.
+   */
+  async getRoomClearAt(sourceId: string, publicKey: string): Promise<number | null> {
+    if (!sourceId) {
+      throw new Error('MeshCoreRepository.getRoomClearAt requires a sourceId');
+    }
+    const { meshcoreNodes } = this.tables;
+    const result = await this.db
+      .select({ lastRoomClearAt: meshcoreNodes.lastRoomClearAt })
+      .from(meshcoreNodes)
+      .where(and(eq(meshcoreNodes.publicKey, publicKey), eq(meshcoreNodes.sourceId, sourceId)))
+      .limit(1);
+    const rows = this.normalizeBigInts(result) as unknown as Array<{ lastRoomClearAt: number | null }>;
+    return rows[0]?.lastRoomClearAt ?? null;
+  }
+
+  /** Stamp a "Clear stored posts & re-sync" on this room (#6579). Update-only. */
+  async recordRoomClear(sourceId: string, publicKey: string, at: number = this.now()): Promise<void> {
+    if (!sourceId) {
+      throw new Error('MeshCoreRepository.recordRoomClear requires a sourceId');
+    }
+    const { meshcoreNodes } = this.tables;
+    await this.db
+      .update(meshcoreNodes)
+      .set({ lastRoomClearAt: at, updatedAt: this.now() })
+      .where(and(eq(meshcoreNodes.publicKey, publicKey), eq(meshcoreNodes.sourceId, sourceId)));
   }
 
   /**
@@ -1750,6 +1859,24 @@ export class MeshCoreRepository extends BaseRepository {
     await this.db
       .update(meshcoreNodes)
       .set({ lastRoomSyncAt: now, updatedAt: now })
+      .where(and(eq(meshcoreNodes.publicKey, publicKey), eq(meshcoreNodes.sourceId, sourceId)));
+  }
+
+  /**
+   * Stamp a SUCCESSFUL login to a room server from this source (#6408). A
+   * non-NULL value means "joined": the room's ACL holds this source's
+   * companion key, so a later blank-password login gets back in. Stores no
+   * secret. Unlike `lastRoomSyncAt`, failed attempts never write it.
+   */
+  async recordRoomLoginOk(sourceId: string, publicKey: string): Promise<void> {
+    if (!sourceId) {
+      throw new Error('MeshCoreRepository.recordRoomLoginOk requires a sourceId');
+    }
+    const { meshcoreNodes } = this.tables;
+    const now = this.now();
+    await this.db
+      .update(meshcoreNodes)
+      .set({ lastRoomLoginOkAt: now, updatedAt: now })
       .where(and(eq(meshcoreNodes.publicKey, publicKey), eq(meshcoreNodes.sourceId, sourceId)));
   }
 
@@ -1881,6 +2008,33 @@ export class MeshCoreRepository extends BaseRepository {
    *
    * See https://github.com/Yeraze/meshmonitor/issues/3331
    */
+  /**
+   * Was a MeshCore node whose public key starts with `publicKeyPrefix` heard
+   * at or after `sinceMs` on ANY of `sourceIds`? The inactive-node alert asks
+   * this across the sources a user can read before it calls a node inactive
+   * (#5729). The public key is the node's identity on every source.
+   */
+  async heardOnAnySourceByKeyPrefix(publicKeyPrefix: string, sourceIds: string[], sinceMs: number): Promise<boolean> {
+    if (sourceIds.length === 0 || !publicKeyPrefix) return false;
+    try {
+      const { meshcoreNodes } = this.tables;
+      const rows = await this.db
+        .select({ publicKey: meshcoreNodes.publicKey })
+        .from(meshcoreNodes)
+        .where(and(
+          inArray(meshcoreNodes.sourceId, sourceIds),
+          isNotNull(meshcoreNodes.lastHeard),
+          gte(meshcoreNodes.lastHeard, sinceMs),
+          likeContains([sql`${meshcoreNodes.publicKey}`], publicKeyPrefix, this.isPostgres(), 'prefix'),
+        ))
+        .limit(1);
+      return rows.length > 0;
+    } catch {
+      // Fail toward "heard": a failed read must not raise a false alert.
+      return true;
+    }
+  }
+
   async getInactiveMeshcoreNodes(sourceId: string, cutoffMs: number): Promise<DbMeshCoreNode[]> {
     const { meshcoreNodes } = this.tables;
     const result = await this.db
@@ -2179,6 +2333,31 @@ export class MeshCoreRepository extends BaseRepository {
       .limit(limit)
       .offset(offset);
     return this.normalizeBigInts(result) as unknown as DbMeshCoreMessage[];
+  }
+
+  /**
+   * One channel's messages that arrived at or after `sinceMs` (server arrival
+   * time), oldest first, for an AI channel summary (#6566). Keeps the newest
+   * `limit` rows when there are more. Reaction rows are left out.
+   */
+  async getChannelMessagesSince(
+    channelIdx: number,
+    sourceId: string,
+    sinceMs: number,
+    limit: number,
+  ): Promise<DbMeshCoreMessage[]> {
+    const { meshcoreMessages } = this.tables;
+    const rows = await this.db
+      .select()
+      .from(meshcoreMessages)
+      .where(and(
+        this.channelWhereClause(channelIdx, sourceId),
+        gte(meshcoreMessages.createdAt, sinceMs),
+        isNull(meshcoreMessages.reactionEmoji),
+      ))
+      .orderBy(desc(meshcoreMessages.createdAt), desc(meshcoreMessages.id))
+      .limit(limit);
+    return (this.normalizeBigInts(rows) as unknown as DbMeshCoreMessage[]).reverse();
   }
 
   /**
@@ -3094,10 +3273,12 @@ export class MeshCoreRepository extends BaseRepository {
    * Lightweight (id + endpoint keys + type) scan of a source's messages, used
    * by the manager to resolve which rows belong to a DM conversation before a
    * conversation purge (#3981). Only the columns needed for matching are
-   * selected so this stays cheap on low-volume MeshCore meshes.
+   * selected so this stays cheap on low-volume MeshCore meshes. Pass
+   * `messageType` to narrow the scan in SQL (room purge, #6579).
    */
   async getMessageEndpointsForSource(
     sourceId: string,
+    messageType?: string,
   ): Promise<{ id: string; fromPublicKey: string; toPublicKey: string | null; messageType: string | null }[]> {
     if (!sourceId) {
       throw new Error('MeshCoreRepository.getMessageEndpointsForSource requires a sourceId');
@@ -3111,7 +3292,9 @@ export class MeshCoreRepository extends BaseRepository {
         messageType: meshcoreMessages.messageType,
       })
       .from(meshcoreMessages)
-      .where(eq(meshcoreMessages.sourceId, sourceId));
+      .where(messageType === undefined
+        ? eq(meshcoreMessages.sourceId, sourceId)
+        : and(eq(meshcoreMessages.sourceId, sourceId), eq(meshcoreMessages.messageType, messageType)));
     return rows as { id: string; fromPublicKey: string; toPublicKey: string | null; messageType: string | null }[];
   }
 
@@ -4164,6 +4347,73 @@ export class MeshCoreRepository extends BaseRepository {
   // ============ Contact graph samples (#6262 WP2) ============
   // Read-side adapter for the shared Smart Hops / Link Quality / Signal Trend
   // endpoints. Direct messages we received from one contact, per source.
+
+  /**
+   * Relay chains this source's radio heard (#6634 path suggester): received
+   * messages that carried a route, plus our own radio's packet-log rows with
+   * relay hops. Newest first, each list capped at `limit`. Uses `createdAt`
+   * (our clock), not the sender's `timestamp`. `sourceId` is required.
+   */
+  async getHeardRouteSamples(
+    sourceId: string,
+    sinceMs: number,
+    limit: number,
+  ): Promise<{
+    messages: Array<{ fromPublicKey: string; fromName: string | null; routePath: string; snr: number | null; heardAt: number }>;
+    packets: Array<{ senderPubKey: string | null; pathHops: string; snr: number | null; heardAt: number }>;
+  }> {
+    if (!sourceId) throw new Error('getHeardRouteSamples requires a sourceId');
+    const { meshcoreMessages, meshcorePacketLog } = this.tables;
+    const msgRows = await this.db
+      .select({
+        fromPublicKey: meshcoreMessages.fromPublicKey,
+        fromName: meshcoreMessages.fromName,
+        routePath: meshcoreMessages.routePath,
+        snr: meshcoreMessages.snr,
+        createdAt: meshcoreMessages.createdAt,
+      })
+      .from(meshcoreMessages)
+      .where(and(
+        eq(meshcoreMessages.sourceId, sourceId),
+        isNotNull(meshcoreMessages.routePath),
+        ne(meshcoreMessages.routePath, ''),
+        gte(meshcoreMessages.createdAt, sinceMs),
+      ))
+      .orderBy(desc(meshcoreMessages.createdAt))
+      .limit(limit);
+    const pktRows = await this.db
+      .select({
+        senderPubKey: meshcorePacketLog.senderPubKey,
+        pathHops: meshcorePacketLog.pathHops,
+        snr: meshcorePacketLog.snr,
+        timestamp: meshcorePacketLog.timestamp,
+      })
+      .from(meshcorePacketLog)
+      .where(and(
+        eq(meshcorePacketLog.sourceId, sourceId),
+        isNull(meshcorePacketLog.observerId),
+        isNotNull(meshcorePacketLog.pathHops),
+        ne(meshcorePacketLog.pathHops, ''),
+        gte(meshcorePacketLog.timestamp, sinceMs),
+      ))
+      .orderBy(desc(meshcorePacketLog.timestamp))
+      .limit(limit);
+    return {
+      messages: msgRows.map((r: { fromPublicKey: string; fromName: string | null; routePath: string | null; snr: number | null; createdAt: number | bigint }) => ({
+        fromPublicKey: String(r.fromPublicKey),
+        fromName: r.fromName == null ? null : String(r.fromName),
+        routePath: String(r.routePath),
+        snr: r.snr == null ? null : Number(r.snr),
+        heardAt: Number(r.createdAt),
+      })),
+      packets: pktRows.map((r: { senderPubKey: string | null; pathHops: string | null; snr: number | null; timestamp: number | bigint }) => ({
+        senderPubKey: r.senderPubKey == null ? null : String(r.senderPubKey),
+        pathHops: String(r.pathHops),
+        snr: r.snr == null ? null : Number(r.snr),
+        heardAt: Number(r.timestamp),
+      })),
+    };
+  }
 
   /**
    * Hop-count samples (ms timestamps, ascending) for messages received from a

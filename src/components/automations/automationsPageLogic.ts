@@ -45,7 +45,7 @@ export const VARIABLE_SCOPES: { value: Variable['scope']; label: string }[] = [
 ];
 
 export const DEFAULT_FORM: WorkflowForm = {
-  trigger: { type: 'trigger.message', params: { textContains: 'ping' } },
+  trigger: { type: 'trigger.message', params: { textContains: 'ping', senderKind: 'human' } },
   // eslint-disable-next-line meshmonitor-ui/no-hardcoded-ui-glyph -- #6365 moved verbatim from AutomationsPage: the tapback a new rule sends (protocol content, not UI)
   rules: [{ conditions: [], actions: [{ type: 'action.tapback', params: { emoji: '👍' } }] }],
   combine: null,

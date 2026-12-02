@@ -24,6 +24,8 @@ import type { TFunction } from 'i18next';
 import type { NavItem } from '../SectionNav';
 import { isCoverageMqttSourceType } from '../../utils/coverage';
 import { DEVICE_CONFIGURATION_NAV_ENTRY, GLOBAL_SETTINGS_NAV_ENTRY, SOURCE_SETTINGS_NAV_ENTRY } from '../nav/sourceNavEntries';
+import { isMqttConsentFilterSourceType } from '../../utils/mqttConsentFilter';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes.js';
 
 /**
  * i18next's `t`, exactly as the tabs already hold it.
@@ -52,7 +54,7 @@ export const GLOBAL_SETTINGS_SECTIONS = new Set([
   // props/context were already wired up there.
   'settings-sorting',
   'settings-appearance', 'settings-link-previews',
-  'settings-privacy', 'settings-meshcore-messaging', 'settings-map',
+  'settings-privacy', 'settings-public-instance', 'settings-meshcore-messaging', 'settings-map',
   'settings-security',
   // Default Meshtastic source (#5245): one install-wide choice.
   'settings-default-source',
@@ -90,9 +92,11 @@ export const GLOBAL_SETTINGS_SECTIONS = new Set([
   // Reticulum destination retention (#5683 follow-up): one cap for every
   // Reticulum source, so it left the per-source Settings page.
   'settings-reticulum',
-  // Solar Monitoring (#6258 D5): solarMonitoringService reads bare getSetting,
-  // so the forecast is one per install.
+  // Solar Monitoring (#6258 D5, #6523): openMeteoSolarService reads bare
+  // getSetting and covers every source's nodes, so it is one per install.
   'settings-solar',
+  // AI channel summaries (#6566): one AI endpoint for the install.
+  'settings-ai-summary',
   // Restart / shutdown (#6258 D6): acts on the whole process, admin-only.
   'settings-system',
 ]);
@@ -118,6 +122,10 @@ export const SOURCE_SETTINGS_SECTIONS = new Set([
   // isCoverageMqttSourceType filter below), so it lives in the source, not
   // global, section set.
   'settings-coverage-mqtt',
+  // Anonymous-viewer MQTT-consent filter (#5156): per-source, Meshtastic only.
+  'settings-anon-mqtt-consent',
+  // MQTT-native send (#4305): per-source, mqtt_broker/mqtt_bridge only.
+  'settings-mqtt-native-send',
   'settings-management', 'settings-danger',
 ]);
 
@@ -162,7 +170,7 @@ export interface SettingsNavOptions {
  */
 export function hasDeviceConfigurationPage(sourceType: string | null | undefined): boolean {
   if (!sourceType) return false;
-  return !['mqtt_bridge', 'mqtt_broker', 'meshcore', 'meshcore_mqtt', 'reticulum'].includes(sourceType);
+  return !['mqtt_bridge', 'mqtt_broker', 'meshcore', 'reticulum'].includes(sourceType) && !isMeshCoreMqttFedSourceType(sourceType);
 }
 
 /**
@@ -172,6 +180,23 @@ export function hasDeviceConfigurationPage(sourceType: string | null | undefined
  * render must not appear in either the nav or the palette, or the palette hands
  * out deep links that land on nothing.
  */
+/**
+ * Puts each item under its group's heading and sorts the list into group order
+ * (the order of `groups`). The sort is stable, so items keep page order within
+ * a group. An id missing from `groups` stays ungrouped and sorts first.
+ */
+function assignGroups(items: NavItem[], groups: Array<[string, string[]]>): NavItem[] {
+  const groupOf = new Map<string, number>();
+  groups.forEach(([, ids], index) => ids.forEach((id) => groupOf.set(id, index)));
+  const rank = (item: NavItem) => groupOf.get(item.id) ?? -1;
+  return items
+    .map((item) => {
+      const index = groupOf.get(item.id);
+      return index === undefined ? item : { ...item, group: groups[index][0] };
+    })
+    .sort((a, b) => rank(a) - rank(b));
+}
+
 export function settingsNavItems(t: Translate, options: SettingsNavOptions): NavItem[] {
   const { mode, isAdmin, canWriteSettings, sourceType, canReadSources = false, canReadConfiguration = false } = options;
   const inMode = (id: string) =>
@@ -184,6 +209,7 @@ export function settingsNavItems(t: Translate, options: SettingsNavOptions): Nav
     { id: 'settings-appearance', label: t('settings.appearance'), keywords: ['theme', 'dark', 'light', 'colors', 'icons', 'font'] },
     { id: 'settings-link-previews', label: t('settings.link_previews', 'Link Previews'), keywords: ['url', 'unfurl'] },
     { id: 'settings-privacy', label: t('settings.privacy', 'Privacy'), keywords: ['terms', 'policy', 'gdpr', 'contact'] },
+    { id: 'settings-public-instance', label: t('settings.public_instance_enabled', 'Public-instance mode'), keywords: ['public', 'anonymous', 'redact', 'privacy', 'embed'] },
     { id: 'settings-meshcore-messaging', label: t('settings.meshcore_messaging', 'MeshCore Messaging'), keywords: ['meshcore', 'chat'] },
     { id: 'settings-map', label: t('settings.map'), keywords: ['tiles', 'tileset', 'basemap', 'markers', 'pins', 'zoom'] },
     { id: 'settings-mqtt-bridge', label: t('mqtt_bridge_config.title', 'MQTT Bridge Configuration'), keywords: ['bridge', 'broker', 'upstream', 'url', 'username', 'password', 'forwarding', 'subscribe', 'publish', 'topics', 'geo', 'filter', 'rewrite', 'uplink', 'downlink'] },
@@ -194,7 +220,7 @@ export function settingsNavItems(t: Translate, options: SettingsNavOptions): Nav
     { id: 'settings-pki-dm', label: t('config.pki_dm.title', 'PKI Direct Message Decryption'), keywords: ['pki', 'dm', 'direct message', 'decrypt', 'private key', 'encryption'] },
     { id: 'settings-reliable-pki', label: t('settings.reliable_pki.title', 'Reliable PKI'), keywords: ['pki', 'nodeinfo', 'node info', 'encryption', 'keys', 'prime', 'telemetry', 'dm'] },
     { id: 'settings-packet-monitor', label: t('settings.packet_monitor'), keywords: ['packets', 'logging', 'capture'] },
-    { id: 'settings-solar', label: t('settings.solar_monitoring'), keywords: ['sun', 'panel', 'power', 'battery'] },
+    { id: 'settings-solar', label: t('settings.solar_monitoring'), keywords: ['sun', 'sunlight', 'panel', 'power', 'battery', 'weather', 'cloud', 'open-meteo'] },
     { id: 'settings-default-source', label: t('settings.default_source.title', 'Default Meshtastic source'), keywords: ['default', 'primary', 'source', 'radio', 'gateway', 'outbound', 'send', 'api'] },
     { id: 'settings-remote-admin', label: t('settings.remote_admin_section', 'Remote Administration'), keywords: ['admin', 'password', 'credentials'] },
     { id: 'settings-apprise-server', label: t('settings.apprise_server_section', 'Apprise API Server'), keywords: ['notifications', 'email', 'push', 'webhook'] },
@@ -204,6 +230,7 @@ export function settingsNavItems(t: Translate, options: SettingsNavOptions): Nav
     { id: 'settings-adsb', label: t('settings.adsb_section', 'Flight matching (ADS-B)'), keywords: ['adsb', 'ads-b', 'aircraft', 'flight', 'plane', 'callsign', 'adsb.lol', 'adsb.fi'] },
     { id: 'settings-virtual-node-replay', label: t('settings.vn_replay_section', 'Virtual Node message replay'), keywords: ['virtual node', 'vn', 'replay', 'reconnect', 'missed', 'messages', 'android', 'app', 'backlog'] },
     { id: 'settings-meshwars', label: t('settings.meshwars.title', 'MeshWars'), keywords: ['meshwars', 'game', 'territory', 'wardriving', 'meshmapper', 'meshcore'] },
+    { id: 'settings-ai-summary', label: t('settings.ai_summary.title', 'AI channel summaries'), keywords: ['ai', 'llm', 'openai', 'ollama', 'summary', 'summarize', 'digest', 'gpt', 'model'] },
     { id: 'settings-translation', label: t('settings.translation_section', 'Message Translation'), keywords: ['translate', 'translation', 'language', 'libretranslate', 'openai', 'deepl', 'ollama'] },
     { id: 'settings-backup', label: t('settings.system_backup', 'System Backup'), keywords: ['restore', 'export', 'import', 'archive'] },
     { id: 'settings-channel-database', label: t('channel_database.title', 'Channel Database'), keywords: ['psk', 'decrypt', 'channels', 'keys'] },
@@ -215,8 +242,10 @@ export function settingsNavItems(t: Translate, options: SettingsNavOptions): Nav
     { id: 'settings-position-estimation', label: t('automation.position_estimation.title', 'Position Estimation'), keywords: ['gps', 'location', 'estimate', 'triangulation'] },
     { id: 'settings-mesh-issues', label: t('automation.mesh_issues.title', 'Mesh Issues Analysis'), keywords: ['diagnostics', 'health', 'problems'] },
     { id: 'settings-auto-enrichment', label: t('automation.auto_enrichment.title', 'Auto-Enrichment'), keywords: ['nodeinfo', 'enrichment', 'fix all', 'schedule', 'cron'] },
-    { id: 'settings-coverage', label: t('settings.coverage_section', 'Coverage Report'), keywords: ['coverage', 'range test', 'retention', 'survey'] },
+    { id: 'settings-coverage', label: t('settings.coverage_section', 'Coverage Report'), keywords: ['coverage', 'range test', 'retention', 'survey', 'direct rf', 'zero hop'] },
     { id: 'settings-coverage-mqtt', label: t('settings.coverage_mqtt_section', 'Coverage recording'), keywords: ['coverage', 'gateway', 'mqtt', 'survey', 'range test', 'observer', 'meshcore'] },
+    { id: 'settings-anon-mqtt-consent', label: t('settings.anon_mqtt_consent.title', 'Anonymous viewers'), keywords: ['anonymous', 'privacy', 'mqtt', 'ok to mqtt', 'consent', 'public', 'gdpr', 'hide'] },
+    { id: 'settings-mqtt-native-send', label: t('settings.mqtt_native.title', 'Send over MQTT (no radio)'), keywords: ['mqtt', 'send', 'nodeless', 'transmit', 'downlink', 'node id', 'native'] },
     { id: 'settings-management', label: t('settings.settings_management'), keywords: ['export', 'import', 'reset'] },
     { id: 'settings-danger', label: t('settings.danger_zone'), keywords: ['delete', 'purge', 'wipe', 'reset'] },
     { id: 'settings-system', label: t('settings.system_section', 'Restart / Shutdown'), keywords: ['restart', 'shutdown', 'reboot', 'container', 'docker', 'power'] },
@@ -224,12 +253,21 @@ export function settingsNavItems(t: Translate, options: SettingsNavOptions): Nav
 
   const adminOnly = new Set([
     'settings-default-source',
-    'settings-remote-admin', 'settings-apprise-server', 'settings-elevation', 'settings-mqtt-root-directory', 'settings-ducting', 'settings-adsb', 'settings-meshwars',
-    'settings-translation', 'settings-channel-database', 'settings-scripts', 'settings-analytics', 'settings-system',
+    'settings-remote-admin', 'settings-apprise-server', 'settings-elevation', 'settings-mqtt-root-directory', 'settings-ducting', 'settings-adsb', 'settings-solar', 'settings-meshwars',
+    'settings-translation', 'settings-ai-summary', 'settings-channel-database', 'settings-scripts', 'settings-analytics', 'settings-system',
   ]);
-  const settingsWriteOnly = new Set(['settings-position-estimation', 'settings-mesh-issues', 'settings-auto-enrichment', 'settings-coverage', 'settings-coverage-mqtt']);
+  const settingsWriteOnly = new Set(['settings-position-estimation', 'settings-mesh-issues', 'settings-auto-enrichment', 'settings-coverage', 'settings-coverage-mqtt', 'settings-anon-mqtt-consent']);
 
-  return items.filter((item) => {
+  const grouped = assignGroups(items, [
+    [t('nav_group.display', 'Display'), ['settings-language', 'settings-units', 'settings-sorting', 'settings-appearance', 'settings-link-previews', 'settings-meshcore-messaging', 'settings-map', 'settings-node-display', 'settings-telemetry', 'settings-reset-ui']],
+    [t('nav_group.sources', 'Sources & radio'), ['settings-mqtt-native-send', 'settings-default-source', 'settings-remote-admin', 'settings-mqtt-root-directory', 'settings-virtual-node-replay', 'settings-channel-database', 'settings-packet-monitor', 'settings-reticulum']],
+    [t('nav_group.privacy', 'Privacy & security'), ['settings-privacy', 'settings-public-instance', 'settings-anon-mqtt-consent', 'settings-security', 'settings-pki-dm', 'settings-reliable-pki']],
+    [t('nav_group.integrations', 'Notifications & integrations'), ['settings-notifications', 'settings-apprise-server', 'settings-ai-summary', 'settings-translation', 'settings-scripts']],
+    [t('nav_group.analysis', 'Maps & analysis'), ['settings-solar', 'settings-elevation', 'settings-ducting', 'settings-adsb', 'settings-meshwars', 'settings-position-estimation', 'settings-mesh-issues', 'settings-auto-enrichment', 'settings-coverage', 'settings-coverage-mqtt']],
+    [t('nav_group.system', 'System'), ['settings-backup', 'settings-maintenance', 'settings-analytics', 'settings-management', 'settings-system', 'settings-danger']],
+  ]);
+
+  return grouped.filter((item) => {
     if (!inMode(item.id)) return false;
     if (adminOnly.has(item.id) && !isAdmin) return false;
     if (settingsWriteOnly.has(item.id) && !canWriteSettings) return false;
@@ -241,6 +279,11 @@ export function settingsNavItems(t: Translate, options: SettingsNavOptions): Nav
     // (mqtt_broker/mqtt_bridge/meshcore_mqtt) — see isCoverageMqttSourceType
     // (#5277 P2 WP3, widened P3 WP4).
     if (item.id === 'settings-coverage-mqtt' && !isCoverageMqttSourceType(sourceType)) return false;
+    // The MQTT-consent filter needs an ok_to_mqtt bit: Meshtastic sources only (#5156).
+    if (item.id === 'settings-anon-mqtt-consent' && !isMqttConsentFilterSourceType(sourceType)) return false;
+    // MQTT-native send (#4305): MQTT broker/bridge sources, for viewers who
+    // can read the source setup (the section saves with sources:write).
+    if (item.id === 'settings-mqtt-native-send' && !((sourceType === 'mqtt_bridge' || sourceType === 'mqtt_broker') && canReadSources)) return false;
     return true;
   });
 }
@@ -289,12 +332,19 @@ export function configurationNavItems(t: Translate, options: ConfigurationNavOpt
     // Last on the page, as on MeshCore (#5830).
     { id: 'config-danger', label: t('config.danger_zone', 'Danger zone'), keywords: ['reboot', 'restart', 'purge', 'shutdown', 'factory reset'] },
   ];
-  return items.filter((item) => item.id !== 'config-firmware' || options.showFirmware === true);
+  return assignGroups(
+    items.filter((item) => item.id !== 'config-firmware' || options.showFirmware === true),
+    [
+      [t('nav_group.radio', 'Radio'), ['config-node-identity', 'config-device', 'config-lora', 'config-position', 'config-power', 'config-display', 'config-network', 'config-security', 'config-channels']],
+      [t('nav_group.modules', 'Modules'), ['config-telemetry', 'config-mqtt', 'config-neighbor', 'config-extnotif', 'config-storeforward', 'config-rangetest', 'config-cannedmsg', 'config-audio', 'config-remotehardware', 'config-detectionsensor', 'config-paxcounter', 'config-statusmessage', 'config-trafficmanagement', 'config-meshbeacon', 'config-tak', 'config-serial', 'config-ambientlighting']],
+      [t('nav_group.maintenance', 'Maintenance'), ['config-backup', 'config-firmware', 'config-danger']],
+    ],
+  );
 }
 
 /** Sections of the per-source Automation tab. */
 export function automationNavItems(t: Translate): NavItem[] {
-  return [
+  return assignGroups([
     { id: 'airtime-cutoff', label: t('automation.airtime_cutoff.title', 'Cutoff Airtime Utilization Threshold'), keywords: ['duty cycle', 'channel', 'utilization'] },
     { id: 'auto-welcome', label: t('automation.welcome.title', 'Auto Welcome'), keywords: ['greeting', 'new node'] },
     { id: 'auto-favorite', label: t('automation.auto_favorite.title', 'Auto Favorite'), keywords: ['star', 'favourite'] },
@@ -313,7 +363,12 @@ export function automationNavItems(t: Translate): NavItem[] {
     { id: 'geofence-triggers', label: t('automation.geofence_triggers.title', 'Geofence Triggers'), keywords: ['location', 'area', 'boundary'] },
     { id: 'auto-delete-by-distance', label: t('automation.distance_delete.title', 'Auto Delete by Distance'), keywords: ['purge', 'range', 'cleanup'] },
     { id: 'ignored-nodes', label: t('automation.ignored_nodes.title', 'Ignored Nodes'), keywords: ['block', 'mute', 'blacklist'] },
-  ];
+  ], [
+    [t('nav_group.messaging', 'Messaging'), ['auto-welcome', 'auto-acknowledge', 'auto-announce', 'auto-responder', 'forwarding']],
+    [t('nav_group.network', 'Network'), ['airtime-cutoff', 'auto-traceroute', 'auto-localstats', 'auto-ping', 'auto-time-sync', 'auto-heap-management', 'remote-admin-scanner']],
+    [t('nav_group.nodes', 'Nodes'), ['auto-favorite', 'auto-key-management', 'auto-delete-by-distance', 'ignored-nodes']],
+    [t('nav_group.triggers', 'Triggers'), ['timer-triggers', 'geofence-triggers']],
+  ]);
 }
 
 /**
@@ -361,7 +416,7 @@ export function meshcoreConfigurationNavItems(t: Translate, options: MeshCoreCon
     { id: 'meshcore-config-telemetry', label: t('meshcore.config.telemetry', 'Telemetry'), keywords: ['battery', 'sensors', 'environment'] },
     { id: 'meshcore-path-hash', label: t('meshcore.path_hash.title', 'Default path hash size'), keywords: ['path', 'hash', 'routing', 'bytes'], show: options.isCompanion === true },
     { id: 'meshcore-default-scope', label: t('meshcore.scope.title', 'Default region / scope'), keywords: ['region', 'scope', 'flood'], show: options.isCompanion === true },
-    { id: 'meshcore-sender-names', label: t('meshcore.sender_names.title', 'API sender names'), keywords: ['sender', 'name', 'api', 'impersonate', 'bot'], show: options.isCompanion === true },
+    { id: 'meshcore-sender-names', label: t('meshcore.sender_names.title', 'Sender names'), keywords: ['sender', 'name', 'api', 'impersonate', 'bot'], show: options.isCompanion === true },
     { id: 'meshcore-channels', label: t('meshcore.channels.title', 'Channels'), keywords: ['psk', 'secret', 'hashtag', 'slots'], show: options.showChannels === true },
     { id: 'meshcore-contact-sync', label: t('meshcore.contact_sync.title', 'Radio contact list'), keywords: ['contacts', 'sync', 'auto add', 'favorites'], show: options.showContactSync === true },
     { id: 'meshcore-device-actions', label: t('meshcore.settings.actions', 'Device actions'), keywords: ['advert', 'flood', 'zero hop', 'discover', 'clock', 'time'] },

@@ -57,8 +57,13 @@ export const PERMISSION_KEYS = [
   'dashboard', 'nodes', 'channel_0', 'channel_1', 'channel_2', 'channel_3',
   'channel_4', 'channel_5', 'channel_6', 'channel_7', 'messages', 'settings',
   'configuration', 'info', 'automation', 'connection', 'traceroute', 'audit',
-  'security', 'nodes_private', 'packetmonitor', 'waypoints'
+  'security', 'nodes_private', 'packetmonitor', 'waypoints', 'remote_admin'
 ] as const;
+
+// Real channel slots only (`channel_0`..`channel_7`). A bare
+// `startsWith('channel_')` also matches the global `channel_database`
+// resource, which has no viewOnMap action.
+export const isChannelSlot = (resource: string): boolean => /^channel_\d+$/.test(resource);
 
 // PR-C: Global (non-sourcey) resources that surface above the per-source
 // grid. Derived from RESOURCES \ SOURCEY_RESOURCES so new globals (e.g.
@@ -78,7 +83,7 @@ export function withAdminDefaults(user: Pick<AdminUser, 'isAdmin'>, permissions:
   if (!(user.isAdmin && Object.keys(permissions).length === 0)) return permissions;
   const allPermissions: PermissionSet = {};
   PERMISSION_KEYS.forEach(resource => {
-    if (resource.startsWith('channel_')) {
+    if (isChannelSlot(resource)) {
       allPermissions[resource] = { viewOnMap: true, read: true, write: true };
     } else {
       allPermissions[resource] = { read: true, write: true };
@@ -112,7 +117,7 @@ export function buildPermissionsPayload(permissions: PermissionSet): PermissionS
     // `nodes` carries viewOnMap alongside channel_* resources (#4559):
     // read makes the node/contact list available, viewOnMap additionally
     // publishes positions on the map — the same split channels already have.
-    if (resource.startsWith('channel_') || resource === 'nodes') {
+    if (isChannelSlot(resource) || resource === 'nodes') {
       validPermissions[resource] = {
         viewOnMap: permissions[resource]?.viewOnMap || false,
         read: permissions[resource]?.read || false,
@@ -187,7 +192,7 @@ export const isMqttSourceType = (type: string | undefined) => type === 'mqtt_bro
  */
 export function isSourceRowShown(resource: string, sourceType: string | undefined, configuredChannelIds: Set<number>): boolean {
   if (!SOURCEY_RESOURCES.includes(resource as ResourceType)) return false;
-  if (isMqttSourceType(sourceType) && resource.startsWith('channel_')) return false;
+  if (isMqttSourceType(sourceType) && isChannelSlot(resource)) return false;
   const channelMatch = /^channel_(\d+)$/.exec(resource);
   if (channelMatch) {
     const id = Number(channelMatch[1]);
@@ -231,6 +236,7 @@ export const PERMISSION_TOOLTIPS: Record<string, string> = {
   themes: 'Read: view custom color themes. Write: create and edit custom themes.',
   sources: 'Read: view per-source status. Write: create, edit, enable/disable, and delete data sources.',
   channel_database: 'Read: list global PSK library entries. Write: create/edit/delete entries used for MQTT decryption.',
+  remote_admin: 'Read: view remote MeshCore admin sessions and status. Write: log in to remote MeshCore nodes and send admin/CLI commands (reboot, configure).',
 };
 
 export const CHANNEL_TOOLTIP = 'View on Map: show nodes heard on this channel. Read: view messages. Write: send messages.';

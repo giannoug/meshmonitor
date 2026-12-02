@@ -18,6 +18,7 @@ import { NumberInputScope } from '../common/NumberInputScope';
 import { OUTLIER_K_MAX, OUTLIER_K_MIN, OUTLIER_MIN_SAMPLES } from '../../utils/telemetryOutliers';
 import { formatOutlierValue as formatValue, useTelemetryOutlierCleanup } from './useTelemetryOutlierCleanup';
 import styles from './TelemetryOutlierDialog.module.css';
+import { formatInTimeZone } from '../../utils/datetime';
 
 export interface TelemetryOutlierDialogProps {
   isOpen: boolean;
@@ -30,6 +31,8 @@ export interface TelemetryOutlierDialogProps {
   nodeId?: string;
   /** Display name for the node in node mode. */
   nodeLabel?: string;
+  /** Node mode: the node's zone for point times (#6523); the browser's when absent. */
+  timeZone?: string;
   /** Sweep mode: the sources the admin may pick from. */
   sources?: Array<{ id: string; name: string }>;
   /** Human label for a telemetry type. */
@@ -38,6 +41,11 @@ export interface TelemetryOutlierDialogProps {
   onPurged?: (deletedCount: number) => void;
 }
 
+/** `toLocaleString()`'s default fields, spelled out so a zone can be added. */
+const POINT_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+};
+
 const TelemetryOutlierDialog: React.FC<TelemetryOutlierDialogProps> = ({
   isOpen,
   onClose,
@@ -45,6 +53,7 @@ const TelemetryOutlierDialog: React.FC<TelemetryOutlierDialogProps> = ({
   telemetryType: fixedType,
   nodeId,
   nodeLabel,
+  timeZone,
   sources = [],
   getTypeLabel = (type: string) => type,
   onPurged,
@@ -261,7 +270,7 @@ const TelemetryOutlierDialog: React.FC<TelemetryOutlierDialogProps> = ({
                       <tbody>
                         {preview.points.map(p => (
                           <tr key={p.id}>
-                            <td>{new Date(p.timestamp).toLocaleString()}</td>
+                            <td>{timeZone ? formatInTimeZone(new Date(p.timestamp), POINT_TIME_OPTIONS, timeZone) : new Date(p.timestamp).toLocaleString()}</td>
                             {!isNodeMode && <td>{p.nodeId}</td>}
                             <td className={styles.value}>{formatValue(p.value)}</td>
                             <td>{reasonLabel(p.reason)}</td>

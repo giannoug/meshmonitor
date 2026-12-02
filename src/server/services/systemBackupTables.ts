@@ -56,7 +56,10 @@ export const BACKUP_TABLES: string[] = [
   'user_notification_preferences',
   'auto_traceroute_nodes',
   'packet_log',
-  'solar_estimates',
+  // #6523: global Open-Meteo sunlight cache, keyed by grid cell. (The old
+  // forecast.solar `solar_estimates` table is dropped by migration 246; an old
+  // backup that still lists it is skipped with a warning on restore.)
+  'solar_irradiance',
   'system_backup_history',
   // #2608: automated remote favorites management config + assignment ledger.
   'auto_favorite_targets',
@@ -67,16 +70,24 @@ export const BACKUP_TABLES: string[] = [
   'privacy_documents',
   // #3195: operator's manual solar classification per physical node (global).
   'solar_node_overrides',
+  // #6600: operator's battery chemistry per physical node (global).
+  'battery_chemistry_overrides',
   // #5354: tracked-asset flags (global). The history they retain is valuable,
   // so the flag must survive a backup/restore.
   'asset_nodes',
   // #5277 P4b (U5): saved surveys — small, global metadata.
   'coverage_surveys',
+  // #5891 P3: imported-file batches. User data; its reception rows ride the
+  // coverage_receptions filtered exporter below.
+  'coverage_imports',
   // #5277 P4b (U3): NOT a raw table dump — see FILTERED_EXPORTERS in
   // systemBackupService.ts. Only the receptions inside a saved survey's window
   // are exported, without `id`. Restore still clears the whole table first, so
   // non-survey receptions are lost on restore: they are regenerable.
   'coverage_receptions',
+  'coverage_walkabout_sessions',
+  'coverage_walkabout_samples',
+  'coverage_walkabout_receptions',
   // #5520: stored message translations. `translation_cache` (global, hashed
   // text only) before `message_translations` (per-source links into it).
   'translation_cache',
@@ -136,7 +147,11 @@ export const BACKUP_TABLES: string[] = [
   // #5841: WebAuthn passkeys. FK to users (cascade).
   'user_passkeys',
   'source_pki_keys',
+  // #4305: MQTT-native send identity (sealed X25519 private key).
+  'mqtt_native_identities',
   'meshcore_observer_credentials',
+  // Values user scripts receive as environment variables (API keys).
+  'script_secrets',
 
   // ── History, logs and derived data ───────────────────────────────────────
   // The large group. Everything here can be lost without breaking the install,
@@ -171,6 +186,10 @@ export const BACKUP_TABLES: string[] = [
   'meshcore_hop_snr',
   // #6276: attempt log of MeshCore traces sent (answered, timeout, failed).
   'meshcore_trace_runs',
+  // #6634: route + outcome of each MeshCore DM attempt (path suggester learning).
+  'meshcore_dm_path_attempts',
+  // #6210: daily rollup of nodes heard directly over RF (reception history).
+  'direct_rf_contacts',
   // #5862: node rename history (names the nodes broadcast).
   'node_name_history',
   // #5794: saved MQTT broker presets (admin-curated; holds broker logins).
@@ -236,8 +255,16 @@ export const BACKUP_SECRET_TABLES: Readonly<Record<string, { protection: string;
   mesh_beacon_offers: { protection: 'NONE — offered channel PSKs in the clear', sessionSecret: false },
   mqtt_broker_presets: { protection: 'NONE — saved MQTT broker passwords in the clear, as in sources.config', sessionSecret: false },
   source_pki_keys: { protection: 'AES-256-GCM envelope keyed from SESSION_SECRET', sessionSecret: true },
+  mqtt_native_identities: {
+    protection: 'X25519 private key as an AES-256-GCM envelope keyed from SESSION_SECRET (#4305); public key and node number in the clear',
+    sessionSecret: true,
+  },
   meshcore_observer_keys: { protection: 'AES-256-GCM envelope keyed from SESSION_SECRET', sessionSecret: true },
   meshcore_observer_credentials: { protection: 'AES-256-GCM envelope keyed from SESSION_SECRET', sessionSecret: true },
+  script_secrets: {
+    protection: 'AES-256-GCM envelope keyed from SESSION_SECRET; secret names in the clear',
+    sessionSecret: true,
+  },
   meshcore_nodes: {
     protection: 'saved repeater/room passwords as AES-256-GCM envelopes keyed from SESSION_SECRET',
     sessionSecret: true,

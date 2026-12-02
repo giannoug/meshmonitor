@@ -305,6 +305,7 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         longitudeOverride REAL,
         altitudeOverride REAL,
         positionOverrideIsPrivate INTEGER DEFAULT 0,
+        timezoneOverride TEXT,
         out_path TEXT,
         path_len INTEGER,
         adminCredential TEXT,
@@ -314,6 +315,8 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         lastRoomPostAt INTEGER,
         roomSyncFailureCount INTEGER DEFAULT 0,
         roomSyncLastError TEXT,
+        lastRoomLoginOkAt INTEGER,
+        lastRoomClearAt INTEGER,
         roomCredential TEXT,
         positionSource TEXT,
         createdAt INTEGER NOT NULL,
@@ -595,6 +598,7 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         longitudeOverride REAL,
         altitudeOverride REAL,
         positionOverrideIsPrivate INTEGER DEFAULT 0,
+        timezoneOverride TEXT,
         out_path TEXT,
         path_len INTEGER,
         adminCredential TEXT,
@@ -604,6 +608,8 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         lastRoomPostAt INTEGER,
         roomSyncFailureCount INTEGER DEFAULT 0,
         roomSyncLastError TEXT,
+        lastRoomLoginOkAt INTEGER,
+        lastRoomClearAt INTEGER,
         roomCredential TEXT,
         positionSource TEXT,
         createdAt INTEGER NOT NULL,
@@ -886,6 +892,7 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         longitudeOverride REAL,
         altitudeOverride REAL,
         positionOverrideIsPrivate INTEGER DEFAULT 0,
+        timezoneOverride TEXT,
         out_path TEXT,
         path_len INTEGER,
         adminCredential TEXT,
@@ -895,6 +902,8 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         lastRoomPostAt INTEGER,
         roomSyncFailureCount INTEGER DEFAULT 0,
         roomSyncLastError TEXT,
+        lastRoomLoginOkAt INTEGER,
+        lastRoomClearAt INTEGER,
         roomCredential TEXT,
         positionSource TEXT,
         createdAt INTEGER NOT NULL,
@@ -985,6 +994,7 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         longitudeOverride REAL,
         altitudeOverride REAL,
         positionOverrideIsPrivate INTEGER DEFAULT 0,
+        timezoneOverride TEXT,
         out_path TEXT,
         path_len INTEGER,
         adminCredential TEXT,
@@ -994,6 +1004,8 @@ describe('MeshCoreRepository — sourceId stamping', () => {
         lastRoomPostAt INTEGER,
         roomSyncFailureCount INTEGER DEFAULT 0,
         roomSyncLastError TEXT,
+        lastRoomLoginOkAt INTEGER,
+        lastRoomClearAt INTEGER,
         roomCredential TEXT,
         positionSource TEXT,
         createdAt INTEGER NOT NULL,
@@ -1361,6 +1373,35 @@ describe('MeshCoreRepository — room sync failure tracking', () => {
       `SELECT lastRoomSyncAt FROM meshcore_nodes WHERE publicKey = 'room-a' AND sourceId = 'src-a'`,
     ).get() as { lastRoomSyncAt: number | null };
     expect(row.lastRoomSyncAt).toBeGreaterThan(0);
+  });
+
+  it('recordRoomLoginOk stamps "joined" for this source only, and a failure never does (#6408)', async () => {
+    await repo.upsertNode({ publicKey: 'room-a', advType: 3 }, 'src-b');
+    const read = (src: string) => (db.prepare(
+      `SELECT lastRoomLoginOkAt FROM meshcore_nodes WHERE publicKey = 'room-a' AND sourceId = ?`,
+    ).get(src) as { lastRoomLoginOkAt: number | null }).lastRoomLoginOkAt;
+
+    await repo.recordRoomSyncFailure('src-a', 'room-a', 'no_reply');
+    expect(read('src-a')).toBeNull();
+
+    await repo.recordRoomLoginOk('src-a', 'room-a');
+    expect(read('src-a')).toBeGreaterThan(0);
+    expect(read('src-b')).toBeNull();
+    await expect(repo.recordRoomLoginOk('', 'room-a')).rejects.toThrow(/sourceId/);
+  });
+
+  it('recordRoomClear / getRoomClearAt persist the clear per source (#6579)', async () => {
+    await repo.upsertNode({ publicKey: 'room-a', advType: 3 }, 'src-b');
+    expect(await repo.getRoomClearAt('src-a', 'room-a')).toBeNull();
+
+    await repo.recordRoomClear('src-a', 'room-a', 1_763_000_000_000);
+    expect(await repo.getRoomClearAt('src-a', 'room-a')).toBe(1_763_000_000_000);
+    expect(await repo.getRoomClearAt('src-b', 'room-a')).toBeNull();
+    expect((await repo.getRoomSyncConfig('src-a', 'room-a'))?.lastClearAt).toBe(1_763_000_000_000);
+    // Leaves the sync settings alone.
+    expect((await repo.getRoomSyncConfig('src-a', 'room-a'))?.enabled).toBe(true);
+    await expect(repo.recordRoomClear('', 'room-a')).rejects.toThrow(/sourceId/);
+    await expect(repo.getRoomClearAt('', 'room-a')).rejects.toThrow(/sourceId/);
   });
 
   it('leaves auto-sync on unless explicitly asked to disable it', async () => {

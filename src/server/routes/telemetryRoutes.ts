@@ -23,6 +23,7 @@ import {
 import { listPermittedSourceIds, loadSourcePermissions } from '../utils/sourceScopedAccess.js';
 import type { SourceSetScope } from '../../db/repositories/index.js';
 import type { User } from '../../types/auth.js';
+import { loadMqttConsentHiddenSet } from '../utils/mqttConsentVisibility.js';
 
 /**
  * `info` and `dashboard`, which gate this router, are install-wide grants: they
@@ -60,11 +61,14 @@ async function nodeTelemetrySources(nodeId: string, user: User | null | undefine
     loadNodeViewAccess(user),
     databaseService.nodes.getNodeVisibilityAcrossSources(nodeNum),
   ]);
-  const sources = rows.filter((row) => access.canViewNode(row.sourceId, row.channel)).map((row) => row.sourceId);
+  const sources = rows.filter((row) => access.canViewNode(row.sourceId, row.channel, nodeNum)).map((row) => row.sourceId);
   return sources.length > 0 ? sources : null;
 }
 
 const router = Router();
+
+/** Most series one detail-window request may name (#6598). */
+const MAX_DETAIL_TYPES = 4;
 
 // Get direct neighbor RSSI statistics from zero-hop packets
 // This helps identify which nodes we've heard directly (no relays)
@@ -91,6 +95,17 @@ router.get('/direct-neighbors', requirePermission('info', 'read'), async (req: R
       scope = permitted;
     }
     const stats = await databaseService.getDirectNeighborStatsAsync(hoursBack, scope);
+    // #5156: rows are keyed by node number, merged across the scope's sources.
+    // An anonymous caller loses a node hidden on the named source, or, with
+    // several sources merged, on any of them.
+    const scopeIds = typeof scope === 'string' ? [scope] : Array.isArray(scope) ? [...scope] : undefined;
+    const hidden = await loadMqttConsentHiddenSet(req.user, scopeIds);
+    if (hidden.active) {
+      const rowSource = typeof scope === 'string' ? scope : null;
+      for (const key of Object.keys(stats)) {
+        if (hidden.hides(rowSource, Number(key))) delete stats[Number(key)];
+      }
+    }
 
     res.json({
       success: true,
@@ -145,6 +160,31 @@ router.get('/telemetry/:nodeId', optionalAuth(), requireSourceId('query'), async
     const isPrivate = node?.positionOverrideIsPrivate === true;
     // `nodes_private` is a per-source permission: checked on this source.
     const canViewPrivate = !!req.user && await hasPermission(req.user, 'nodes_private', 'read', telSourceId);
+
+    // Detail window (#6598): `start` and `end` (ms) select a window, `types`
+    // (comma list) the series. Raw rows when the window is sparse enough,
+    // else finer buckets than the dashboard uses. This mode answers with the
+    // envelope; the bare-array reply below is unchanged for its callers.
+    if (req.query.start !== undefined || req.query.end !== undefined) {
+      const startMs = Number(req.query.start);
+      const endMs = Number(req.query.end);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs) {
+        return fail(res, 400, 'INVALID_RANGE', 'start and end must be ms timestamps with end after start');
+      }
+      const types = typeof req.query.types === 'string'
+        ? req.query.types.split(',').map(s => s.trim()).filter(Boolean)
+        : undefined;
+      if (types && types.length > MAX_DETAIL_TYPES) {
+        return fail(res, 400, 'INVALID_PARAMETER', `At most ${MAX_DETAIL_TYPES} types`);
+      }
+      const { rows, bucketMinutes } = await databaseService.getTelemetryWindowAsync(
+        nodeId, startMs, endMs, telSourceId, types
+      );
+      return ok(res, {
+        points: isPrivate && !canViewPrivate ? omitPositionTelemetry(rows) : rows,
+        bucketMinutes,
+      });
+    }
 
     // Use the averaged query for graph data on every backend (SQLite,
     // PostgreSQL, MySQL). The interval is chosen dynamically to target a
@@ -418,7 +458,7 @@ router.get('/telemetry/available/nodes', requirePermission('info', 'read'), asyn
       const seen = new Set<string>();
       nodes = candidates.filter((node) => {
         const rowSource = (node as { sourceId?: string | null }).sourceId;
-        if (!rowSource || !access.canViewNode(rowSource, node.channel)) return false;
+        if (!rowSource || !access.canViewNode(rowSource, node.channel, node.nodeNum)) return false;
         seen.add(rowSource);
         return true;
       });

@@ -209,8 +209,11 @@ baked into the template. Run it inside the container:
 meshmonitor-update
 ```
 
-It pulls the latest code, rebuilds, and restarts the service for you. This
-is unchanged by the Auto-Upgrade retirement — it was never part of that
+It pulls the latest code, rebuilds, and restarts the service for you. It
+checks for local edits and enough memory before it stops anything, and if an
+update fails part-way it puts the previous version back and restarts it —
+details in the [Proxmox LXC guide](/deployment/PROXMOX_LXC_GUIDE#in-place-update-recommended).
+This is unchanged by the Auto-Upgrade retirement — it was never part of that
 subsystem.
 
 ## Kubernetes / Helm
@@ -288,6 +291,12 @@ If you previously ran the `docker-compose.upgrade.yml` overlay or set
    ```bash
    docker rm -f meshmonitor-upgrader
    ```
+
+   If `docker compose up -d` then fails with `The container name "/meshmonitor"
+   is already in use`, an old sidecar built that container outside Compose.
+   Remove it with `docker rm -f meshmonitor` and run `docker compose up -d`
+   again. Your data lives in the volume, so removing the container loses
+   nothing.
 
 3. **Remove `AUTO_UPGRADE_ENABLED` from your environment.** It no longer does
    anything as of v4.13 — delete the line from your `docker-compose.yml`

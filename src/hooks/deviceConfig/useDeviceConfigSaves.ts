@@ -71,7 +71,7 @@ export function useDeviceConfigSaves(state: DeviceConfigState, opts: DeviceConfi
     setRegion, hopLimit, setHopLimit, txPower, setTxPower, channelNum, setChannelNum, femLnaMode,
     setFemLnaMode, sx126xRxBoostedGain, setSx126xRxBoostedGain, ignoreMqtt, setIgnoreMqtt, configOkToMqtt,
     setConfigOkToMqtt, txEnabled, setTxEnabled, overrideDutyCycle, setOverrideDutyCycle, paFanDisabled,
-    setPaFanDisabled, positionBroadcastSecs, setPositionBroadcastSecs, positionSmartEnabled,
+    setPaFanDisabled, setTransparentMode, positionBroadcastSecs, setPositionBroadcastSecs, positionSmartEnabled,
     setPositionSmartEnabled, fixedPosition, setFixedPosition, fixedLatitude, fixedLongitude, fixedAltitude,
     gpsUpdateInterval, setGpsUpdateInterval, gpsMode, setGpsMode, broadcastSmartMinimumDistance,
     setBroadcastSmartMinimumDistance, broadcastSmartMinimumIntervalSecs, setBroadcastSmartMinimumIntervalSecs,
@@ -1133,6 +1133,7 @@ export function useDeviceConfigSaves(state: DeviceConfigState, opts: DeviceConfi
         if (lora.configOkToMqtt !== undefined) setConfigOkToMqtt(lora.configOkToMqtt);
         if (lora.overrideDutyCycle !== undefined) setOverrideDutyCycle(lora.overrideDutyCycle);
         if (lora.paFanDisabled !== undefined) setPaFanDisabled(lora.paFanDisabled);
+        setTransparentMode(lora.transparentMode === true);
       }
 
       // Update Position Config
@@ -1171,9 +1172,11 @@ export function useDeviceConfigSaves(state: DeviceConfigState, opts: DeviceConfi
       // Update MQTT Config
       if (config.moduleConfig?.mqtt) {
         const mqtt = config.moduleConfig.mqtt;
-        if (mqtt.enabled !== undefined && mqtt.enabled !== mqttEnabled) {
-          changes.push({ section: 'mqtt', field: 'MQTT: Enabled', before: mqttEnabled, after: mqtt.enabled });
-          setMqttEnabled(mqtt.enabled);
+        // proto3 elides `false`, so an absent `enabled` means off (#6439, #5028 class).
+        const newMqttEnabled = mqtt.enabled === true;
+        if (newMqttEnabled !== mqttEnabled) {
+          changes.push({ section: 'mqtt', field: 'MQTT: Enabled', before: mqttEnabled, after: newMqttEnabled });
+          setMqttEnabled(newMqttEnabled);
         }
         if (mqtt.address !== undefined && mqtt.address !== mqttAddress) {
           changes.push({ section: 'mqtt', field: 'MQTT: Address', before: mqttAddress, after: mqtt.address });
@@ -1185,16 +1188,17 @@ export function useDeviceConfigSaves(state: DeviceConfigState, opts: DeviceConfi
           changes.push({ section: 'mqtt', field: 'MQTT: Encryption Enabled', before: mqttEncryptionEnabled, after: newMqttEncryptionEnabled });
           setMqttEncryptionEnabled(newMqttEncryptionEnabled);
         }
-        if (mqtt.tlsEnabled !== undefined && mqtt.tlsEnabled !== mqttTlsEnabled) {
-          changes.push({ section: 'mqtt', field: 'MQTT: TLS Enabled', before: mqttTlsEnabled, after: mqtt.tlsEnabled });
-          setMqttTlsEnabled(mqtt.tlsEnabled);
+        const newMqttTlsEnabled = mqtt.tlsEnabled === true;
+        if (newMqttTlsEnabled !== mqttTlsEnabled) {
+          changes.push({ section: 'mqtt', field: 'MQTT: TLS Enabled', before: mqttTlsEnabled, after: newMqttTlsEnabled });
+          setMqttTlsEnabled(newMqttTlsEnabled);
         }
         // Update remaining MQTT fields
         if (mqtt.username !== undefined) setMqttUsername(mqtt.username);
         if (mqtt.password !== undefined) setMqttPassword(mqtt.password);
-        if (mqtt.jsonEnabled !== undefined) setMqttJsonEnabled(mqtt.jsonEnabled);
+        setMqttJsonEnabled(mqtt.jsonEnabled === true);
         if (mqtt.root !== undefined) setMqttRoot(mqtt.root);
-        if (mqtt.proxyToClientEnabled !== undefined) setMqttProxyToClientEnabled(mqtt.proxyToClientEnabled);
+        setMqttProxyToClientEnabled(mqtt.proxyToClientEnabled === true);
         // Map reporting: read like the initial load. proto3 elides `false`, so
         // an absent flag is off; skipping it on `undefined` left a box ticked
         // after it was turned off on the radio. Report Location was never

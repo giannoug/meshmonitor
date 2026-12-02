@@ -7,10 +7,13 @@
  * trace/path alerts and new-node alerts. A MeshCore Repeater only sees channel
  * traffic, so DM, trace and mention controls are hidden. Its new-node alert is
  * on but gated by a learning window and an hourly cap (#6306), which the
- * `newNodeNote` explains.
+ * `newNodeNote` explains. MQTT feeds (MeshCore ingest, Meshtastic bridge and
+ * broker) share the same gate (#6341).
  */
 import api from '../services/api.js';
 import type { Channel } from '../types/device.js';
+import { isMeshCoreMqttFedSourceType } from './meshcoreSourceTypes.js';
+import { isGatedMeshtasticNewNodeSourceType } from './newNodeAlertLimits.js';
 
 /** MeshCore device type codes (match `status.deviceType`). */
 export const MESHCORE_DEVICE_TYPE_COMPANION = 1;
@@ -31,23 +34,25 @@ export interface NotificationCapabilities {
   autoTrace: boolean;
   newNode: 'on' | 'unsupported';
   /** Extra text under the new-node toggle. */
-  newNodeNote: 'repeater_learning' | null;
+  newNodeNote: 'repeater_learning' | 'feed_learning' | 'reticulum_learning' | null;
   waypoint: boolean;
   mention: boolean;
   batteryUnit: 'percent' | 'voltage';
   /** Keyword filters, message templates and the filter-order info box. */
   messageFilters: boolean;
   /** Which "this source can't do X" hint the tab shows under the new-node row. */
-  unsupportedHint: 'repeater' | 'ingest' | null;
+  unsupportedHint: 'repeater' | 'ingest' | 'reticulum' | null;
   /** Wording for server-event connection alerts: radio link, MQTT broker link, or none. */
-  connectionEvents: 'radio' | 'broker' | 'none';
+  connectionEvents: 'radio' | 'broker' | 'bridge' | 'none';
+  /** Inactive-node, low-battery and monitored-node picker controls. */
+  nodeMonitoring: boolean;
 }
 
 export function notificationCapabilities(
   sourceType: string | null | undefined,
   meshcoreDeviceType?: number | null,
 ): NotificationCapabilities {
-  if (sourceType === 'meshcore_mqtt') {
+  if (isMeshCoreMqttFedSourceType(sourceType)) {
     // A region feed has no radio: channel traffic only. Every message arrives
     // over MQTT, so the MQTT toggle could only mean "off" and stays hidden.
     return {
@@ -58,17 +63,40 @@ export function notificationCapabilities(
       mqtt: false,
       traceroute: false,
       autoTrace: false,
-      newNode: 'unsupported',
-      newNodeNote: null,
+      newNode: 'on',
+      newNodeNote: 'feed_learning',
       waypoint: false,
       mention: false,
       batteryUnit: 'voltage',
       messageFilters: true,
       unsupportedHint: 'ingest',
       connectionEvents: 'broker',
+      nodeMonitoring: true,
+    };
+  }
+  if (sourceType === 'reticulum') {
+    // DMs, new-destination alerts and bridge-link events only (#6341 P3).
+    return {
+      dm: true,
+      rooms: false,
+      channels: false,
+      emoji: false,
+      mqtt: false,
+      traceroute: false,
+      autoTrace: false,
+      newNode: 'on',
+      newNodeNote: 'reticulum_learning',
+      waypoint: false,
+      mention: false,
+      batteryUnit: 'percent',
+      messageFilters: true,
+      unsupportedHint: 'reticulum',
+      connectionEvents: 'bridge',
+      nodeMonitoring: false,
     };
   }
   if (sourceType !== 'meshcore') {
+    const feedGated = isGatedMeshtasticNewNodeSourceType(sourceType);
     return {
       dm: true,
       rooms: false,
@@ -78,7 +106,7 @@ export function notificationCapabilities(
       traceroute: true,
       autoTrace: false,
       newNode: 'on',
-      newNodeNote: null,
+      newNodeNote: feedGated ? 'feed_learning' : null,
       waypoint: true,
       mention: false,
       batteryUnit: 'percent',
@@ -86,6 +114,7 @@ export function notificationCapabilities(
       unsupportedHint: null,
       connectionEvents:
         sourceType === 'mqtt_bridge' ? 'broker' : sourceType === 'mqtt_broker' ? 'none' : 'radio',
+      nodeMonitoring: true,
     };
   }
   const repeater = meshcoreDeviceType === MESHCORE_DEVICE_TYPE_REPEATER;
@@ -105,6 +134,7 @@ export function notificationCapabilities(
     messageFilters: true,
     unsupportedHint: repeater ? 'repeater' : null,
     connectionEvents: 'radio',
+    nodeMonitoring: true,
   };
 }
 
@@ -118,7 +148,7 @@ export async function loadNotificationChannels(
   sourceId: string | null | undefined,
   sourceType: string | null | undefined,
 ): Promise<Channel[]> {
-  if (sourceType === 'meshcore_mqtt' && sourceId) {
+  if (isMeshCoreMqttFedSourceType(sourceType) && sourceId) {
     // #6307: an ingest source has no slot rows, so /api/channels/all would miss
     // the slot channels that carry most of its traffic. The ingest route lists
     // slots with messages plus keyed channels the viewer may read.
@@ -128,6 +158,7 @@ export async function loadNotificationChannels(
     const list = Array.isArray(body) ? body : body?.data;
     return Array.isArray(list) ? list : [];
   }
+  if (sourceType === 'reticulum') return [];
   const qs = sourceId ? `?sourceId=${encodeURIComponent(sourceId)}` : '';
   const path = sourceType === 'meshcore' ? '/api/channels/all' : '/api/channels';
   const response = await api.get<Channel[]>(`${path}${qs}`);

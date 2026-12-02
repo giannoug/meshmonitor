@@ -43,6 +43,10 @@ import { applySignFlipToMeshCoreRows } from '../services/signFlipCorrection.js';
 import type { SourcePermissions } from '../utils/sourcePermissions.js';
 import { isAnyMeshCoreSourceType } from '../../utils/nodeTypeCategory.js';
 import type { PermissionSet } from '../../types/permission.js';
+import { loadMqttConsentHiddenSet } from '../utils/mqttConsentVisibility.js';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes.js';
+import { markPublicInstanceExempt } from '../middleware/publicInstanceRedaction.js';
+import { getPublicInstanceConfig } from '../services/publicInstanceConfig.js';
 
 const router = Router();
 
@@ -121,9 +125,14 @@ async function visibleEmbedNodes(profile: EmbedProfile): Promise<EmbedNode[]> {
   const profileChannels = new Set(profile.channels);
   // #5363: display-only sign-flip correction, per row's own source.
   const signFlip = await loadSignFlipContexts(allNodes.map(rowSourceId));
+  // #5156: embed viewers are anonymous, so a source's MQTT-consent filter
+  // applies. The neighbor-info and traceroute embeds draw only between nodes
+  // returned here, so their edges follow.
+  const hidden = await loadMqttConsentHiddenSet(null, profile.sourceId ? [profile.sourceId] : undefined);
   const visible: EmbedNode[] = [];
   for (const node of allNodes) {
     if (node.hideFromMap) continue;
+    if (hidden.hides(rowSourceId(node), node.nodeNum)) continue;
     if (node.positionOverrideIsPrivate) continue;
     if (!channelInProfile(profileChannels, node.channel)) continue;
     if (!profile.showMqttNodes && node.viaMqtt) continue;
@@ -183,7 +192,7 @@ async function embedMeshCoreSources(profile: EmbedProfile): Promise<{ sourceIds:
     ? [await databaseService.sources.getSource(profile.sourceId)].filter((s): s is NonNullable<typeof s> => !!s)
     : await databaseService.sources.getAllSources(); // intentional cross-source: profile without a sourceId spans all sources
   const mcSources = sources.filter((s) => isAnyMeshCoreSourceType(s.type));
-  const mqttSourceIds = new Set(mcSources.filter((s) => s.type === 'meshcore_mqtt').map((s) => s.id));
+  const mqttSourceIds = new Set(mcSources.filter((s) => isMeshCoreMqttFedSourceType(s.type)).map((s) => s.id));
   const sourceIds = mcSources
     .map((s) => s.id)
     .filter((id) => profile.showMqttNodes || !mqttSourceIds.has(id));
@@ -316,6 +325,9 @@ router.get('/:profileId/config', createEmbedCspMiddleware(), (req: Request, res:
     showTraceroutes: profile.showTraceroutes,
     showMqttNodes: profile.showMqttNodes,
     pollIntervalSeconds: profile.pollIntervalSeconds,
+    // Embeds are always served redacted (#5156). Booleans only, so the viewer
+    // can draw positions as approximate and ages as coarse.
+    publicInstance: { ...getPublicInstanceConfig() },
   });
 });
 
@@ -635,6 +647,7 @@ router.get('/:profileId/geojson/layers/:id/data', createEmbedCspMiddleware(), (r
   try {
     const data = geojsonService.getPublicLayerData(req.params.id);
     res.setHeader('Content-Type', 'application/geo+json');
+    markPublicInstanceExempt(res);
     return res.send(data);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

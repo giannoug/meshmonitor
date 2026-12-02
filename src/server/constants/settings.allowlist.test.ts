@@ -66,6 +66,7 @@ describe('per-source settings key allowlist invariants', () => {
       'dashboardWidgets',
       'dashboardSolarVisibility',
       'dashboardChartYRange',
+      'walkaboutSnrBands',
       'autoKeyManagementIntervalMinutes',
       'autoKeyManagementMaxExchanges',
       'autoKeyManagementAutoPurge',
@@ -177,7 +178,25 @@ describe('per-source settings key allowlist invariants', () => {
     // retry/cooldown state, server-written per-source JSON blob).
     // #6306 added newNodeAlertLearnUntil + newNodeAlertRate (new-node alert gate).
     // #6282 added meshcoreSenderNameOverride (per-source sender-name allowlist).
-    expect(PER_SOURCE_KEYS_NOT_POSTABLE.size).toBe(38);
+    // #4305 added the 8 mqttNative* keys (MQTT-native send; written only by
+    // PUT /api/sources/:id/mqtt/native, which clamps the limits).
+    // Auto Traceroute added autoTracerouteLastSentAt (persisted last send).
+    // Auto Remote LocalStats added remoteLocalStatsLastSentAt (same reason).
+    expect(PER_SOURCE_KEYS_NOT_POSTABLE.size).toBe(48);
+  });
+
+  // A POST that cleared the last auto-traceroute time would let the next
+  // scheduler restart send before last send + interval.
+  it('remoteLocalStatsLastSentAt is server-managed, never client-postable', () => {
+    const valid = new Set<string>(VALID_SETTINGS_KEYS as readonly string[]);
+    expect(PER_SOURCE_KEYS_NOT_POSTABLE.has('remoteLocalStatsLastSentAt')).toBe(true);
+    expect(valid.has('remoteLocalStatsLastSentAt')).toBe(false);
+  });
+
+  it('autoTracerouteLastSentAt is server-managed, never client-postable', () => {
+    const valid = new Set<string>(VALID_SETTINGS_KEYS as readonly string[]);
+    expect(PER_SOURCE_KEYS_NOT_POSTABLE.has('autoTracerouteLastSentAt')).toBe(true);
+    expect(valid.has('autoTracerouteLastSentAt')).toBe(false);
   });
 
   // #5101 Phase 3 WP3: the transport-traffic writer's checkpoint is

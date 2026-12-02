@@ -18,6 +18,7 @@ import { MeshCoreMessage, MeshCoreActions, ConnectionStatus, RoomSyncFailureReas
 import { MeshCoreContact } from '../../utils/meshcoreHelpers';
 import { MeshCoreMessageStream } from './MeshCoreMessageStream';
 import { useAuth } from '../../contexts/AuthContext';
+import { useContactTokenImport } from './hooks/useContactTokenImport';
 import { UiIcon } from '../icons';
 import { PasswordField } from '../shared/config/PasswordField';
 import { MeshCoreReceiveOnlyNote } from './MeshCoreReceiveOnlyNote';
@@ -26,7 +27,7 @@ import { useMeshCoreLoginProgress } from './hooks/useMeshCoreLoginProgress';
 import loginProgressStyles from './MeshCoreLoginProgress.module.css';
 import { compareMeshCoreMessages } from './messageOrder';
 import { useSettingsOptional, useOptionalMuteSettings } from '../../contexts/SettingsContext';
-import { MuteMenu, MutedIndicator } from '../notifications/MuteMenu';
+import { MuteMenu, MutedIndicator, MutedName } from '../notifications/MuteMenu';
 import { MarkAllReadButton } from '../messages/MarkAllReadButton';
 import {
   markRoomRead,
@@ -50,6 +51,8 @@ import {
   type OrderableItem,
 } from './meshcoreChannelOrder';
 import styles from './MeshCoreRoomsView.module.css';
+import { MeshCoreRoomGuestHint } from './MeshCoreRoomGuestHint';
+import { MeshCoreRoomResync } from './MeshCoreRoomResync';
 import { MESHCORE_MAX_MESSAGE_BYTES_DM } from '../../utils/meshcoreMessageLimits';
 import { isMobileLayoutViewport } from '../../utils/sidebarWidth';
 
@@ -81,6 +84,9 @@ export function buildRoomFilter(roomPubkey: string): (m: MeshCoreMessage) => boo
   };
 }
 
+/** MeshCoreDeviceType.COMPANION as the connection status reports it (#6579). */
+const DEVICE_TYPE_COMPANION = 1;
+
 function formatTimestamp(ts: number): string {
   return new Date(ts).toLocaleString();
 }
@@ -110,9 +116,14 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
   const { t } = useTranslation();
   const { hasPermission, authStatus } = useAuth();
   const mute = useOptionalMuteSettings();
+  // Rooms share the DM mute (#6261); the activity sorts put muted rooms last (#6418).
+  const isDMMuted = mute?.isDMMuted;
   const canMute = !!mute && authStatus?.authenticated === true;
   const distanceUnit = useSettingsOptional()?.distanceUnit ?? 'km';
   const canSend = hasPermission('messages', 'write');
+  // Contact-share tokens (#6370): import from messages; share in the composer.
+  const contactTokenImport = useContactTokenImport(status, actions.importContactToken);
+
   const canConfig = hasPermission('configuration', 'write');
 
   const [selectedRoom, setSelectedRoom] = useState<string | null>(initialRoom ?? null);
@@ -179,6 +190,8 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
   // has stopped working explains itself instead of auto-sync just reading
   // "off" for no visible reason.
   const [syncFailure, setSyncFailure] = useState<{ count: number; reason: RoomSyncFailureReason } | null>(null);
+  // Last "Clear stored posts & re-sync" on the selected room (#6579).
+  const [roomClear, setRoomClear] = useState<{ lastClearAt: number | null; cooldownMs?: number }>({ lastClearAt: null });
   const [forgetting, setForgetting] = useState(false);
 
   // Fetch credential capability on mount
@@ -268,8 +281,9 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
       latest: roomStats.latest,
       counts: roomStats.counts,
       distances: roomDistances,
+      isMuted: isDMMuted,
     });
-  }, [roomServers, sortMode, customOrder, roomStats, roomDistances]);
+  }, [roomServers, sortMode, customOrder, roomStats, roomDistances, isDMMuted]);
 
   // A stable key for the current room set; the reorder panel closes when the
   // set changes under it (a room joins or leaves).
@@ -296,6 +310,7 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
     () => roomServers.find(r => r.publicKey === selectedRoom) ?? null,
     [roomServers, selectedRoom],
   );
+  const roomMuteRule = selectedRoom ? mute?.mutedDMs?.find(r => r.nodeUuid === selectedRoom) : undefined;
 
   const activeFilter = useMemo(
     () => selectedRoom ? buildRoomFilter(selectedRoom) : () => false,
@@ -434,10 +449,12 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
           ? { count: config.failureCount, reason: config.lastError }
           : null,
       );
+      setRoomClear({ lastClearAt: config.lastClearAt ?? null, cooldownMs: config.clearCooldownMs });
     } else {
       setSyncEnabled(false);
       setSyncInterval(60);
       setSyncFailure(null);
+      setRoomClear({ lastClearAt: null });
     }
     setSyncConfigDirty(false);
   }, [actions]);
@@ -621,6 +638,23 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
     );
   }, [loginError, syncFailure, t]);
 
+  // No saved password: auto-sync re-joins with a blank-password ACL login
+  // (#6408). When that stops working the user must log in with the password.
+  const rejoinWarning = useMemo(() => {
+    if (loginError || !syncFailure) return null;
+    if (syncFailure.reason === 'rejected') {
+      return t(
+        'meshcore.rooms.rejoin_refused',
+        'This room server no longer lets this radio back in without a password, so auto-sync has been turned off. Log in again with the password.',
+      );
+    }
+    return t(
+      'meshcore.rooms.rejoin_unanswered',
+      'The last {{count}} scheduled logins went unanswered. If auto-sync has turned itself off, log in again with the password.',
+      { count: syncFailure.count },
+    );
+  }, [loginError, syncFailure, t]);
+
   // Shared by the logged-in stats header and the login card (#6267): saving goes
   // through the sessionless sync-config endpoint, so it needs no login. Callers
   // gate on `canConfig`.
@@ -655,9 +689,11 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
       {syncFailure && (
         <span
           className="meshcore-room-sync-warning"
-          title={syncFailure.reason === 'rejected'
-            ? t('meshcore.rooms.sync_failed_rejected', 'The room server refused the saved password, so auto-sync was turned off.')
-            : t('meshcore.rooms.sync_failed_no_reply', 'The last {{count}} scheduled logins went unanswered.', { count: syncFailure.count })}
+          title={syncFailure.reason !== 'rejected'
+            ? t('meshcore.rooms.sync_failed_no_reply', 'The last {{count}} scheduled logins went unanswered.', { count: syncFailure.count })
+            : selectedRoom && !storedCreds.has(selectedRoom)
+              ? t('meshcore.rooms.rejoin_refused_short', 'The room server refused the re-join without a password, so auto-sync was turned off.')
+              : t('meshcore.rooms.sync_failed_rejected', 'The room server refused the saved password, so auto-sync was turned off.')}
         >
           <UiIcon name="alert" size={12} />
         </span>
@@ -752,7 +788,7 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
                     <UiIcon name={loggedIn ? 'statusOn' : hasSaved ? 'statusPartial' : 'statusOff'} size={12} />
                   </span>
                   {' '}
-                  {name}
+                  <MutedName muted={roomMuted}>{name}</MutedName>
                   {roomMuted && <MutedIndicator />}
                 </div>
                 <div className="mc-channel-row-meta">
@@ -814,7 +850,7 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
                 value={loginPassword}
                 onChange={e => setLoginPassword(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && !loginLoading && !receiveOnly && (useSavedLogin ? handleLoginWithSaved() : handleLogin())}
-                placeholder={t('meshcore.rooms.password_placeholder', 'Password (empty for guest)')}
+                placeholder={t('meshcore.rooms.password_placeholder', 'Password')}
                 disabled={loginLoading || receiveOnly}
                 title={receiveOnly ? t('meshcore.receive_only.control_tooltip', 'Receive-only mode is on for this MeshCore source. Turn it off in MeshCore Settings to use this.') : undefined}
               />
@@ -841,6 +877,12 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
                     : t('meshcore.rooms.login_button', 'Login')}
               </button>
             </div>
+            {!useSavedLogin && (
+              <MeshCoreRoomGuestHint
+                onUseDefault={setLoginPassword}
+                disabled={loginLoading || receiveOnly}
+              />
+            )}
             {loginError && (
               <div className="meshcore-room-login-error">{loginError}</div>
             )}
@@ -857,6 +899,9 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
             )}
             {selectedRoom && canConfig && storedCreds.has(selectedRoom) && (
               <div className={styles.loginSync}>{syncConfigControls}</div>
+            )}
+            {selectedRoom && !storedCreds.has(selectedRoom) && rejoinWarning && (
+              <p className="meshcore-room-saved-cred-warning">{rejoinWarning}</p>
             )}
             {selectedRoom && storedCreds.has(selectedRoom) && (
               <div className="meshcore-room-saved-cred">
@@ -888,9 +933,13 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
               </span>
               {canMute && mute && (
                 <MuteMenu
+                  key={selectedRoom}
                   muted={mute.isDMMuted(selectedRoom)}
-                  onMute={(until) => mute.muteDM(selectedRoom, until)}
+                  onMute={(until, allowMentions) => mute.muteDM(selectedRoom, until, allowMentions)}
                   onUnmute={() => mute.unmuteDM(selectedRoom)}
+                  mentionOption
+                  allowMentions={mute.isDMMuted(selectedRoom) && roomMuteRule?.allowMentions === true}
+                  onAllowMentionsChange={(v) => roomMuteRule && mute.muteDM(selectedRoom, roomMuteRule.muteUntil, v)}
                 />
               )}
               <span className="meshcore-room-stats-info">
@@ -903,7 +952,30 @@ export const MeshCoreRoomsView: React.FC<MeshCoreRoomsViewProps> = ({
               {canConfig && syncConfigControls}
             </div>
             )}
+            {canConfig && (
+              <MeshCoreRoomResync
+                key={selectedRoom}
+                roomName={activeRoom ? roomLabel(activeRoom) : selectedRoom.substring(0, 12) + '…'}
+                isCompanion={status?.deviceType === DEVICE_TYPE_COMPANION}
+                connected={connected}
+                lastClearAt={roomClear.lastClearAt}
+                cooldownMs={roomClear.cooldownMs}
+                onClear={() => actions.clearRoomPosts(selectedRoom)}
+                onCleared={(result) => {
+                  // The server dropped its login flag: show the login card, and
+                  // reload the backlog (the history effect keys on this set).
+                  setLoggedInRooms(prev => {
+                    if (!prev.has(selectedRoom)) return prev;
+                    const next = new Set(prev);
+                    next.delete(selectedRoom);
+                    return next;
+                  });
+                  setRoomClear(prev => ({ ...prev, lastClearAt: result.clearedAt }));
+                }}
+              />
+            )}
             <MeshCoreMessageStream
+              contactTokenImport={contactTokenImport}
               messages={filtered}
               contacts={contacts}
               sourceId={sourceId}

@@ -9,8 +9,10 @@ import { NumberInput } from '../common/NumberInput';
 import { NumberInputScope } from '../common/NumberInputScope';
 import { useNumberInputScope } from '../common/numberInputScopeContext';
 import { ScopeSelectField, type ScopeMode } from './ScopeSelectField';
+import { SenderNameField } from './SenderNameField';
 import { MESHCORE_AUTOMATION_TOKENS } from './meshcoreAutomationTokens';
 import { ConfigSection } from '../shared/config/ConfigSection';
+import { AutomationEngineNote } from '../shared/config/AutomationEngineNote';
 import { ConfigGroup } from '../shared/config/ConfigGroup';
 import { TokenInsertButtons } from '../shared/automation/TokenInsertButtons';
 import { meshCoreReceiveOnlyText } from './meshCoreReceiveOnlyText';
@@ -18,6 +20,7 @@ import { isTxDisabledBody } from '../../utils/txDisabled';
 import { SplitLongMessagesField } from '../shared/automation/SplitLongMessagesField';
 import { MeshCoreAdvertModeField } from './MeshCoreAdvertModeField';
 import { DEFAULT_MESHCORE_ADVERT_MODE, isMeshCoreAdvertMode, type MeshCoreAdvertMode } from '../../types/meshcoreAdvert';
+import { insertTokenAtSelection } from '../../utils/tokenInsert';
 
 interface MeshCoreAutoAnnounceSectionProps {
   baseUrl: string;
@@ -44,6 +47,8 @@ interface AutoAnnounceSettings {
   /** MeshCore scope/region for the announcement (#3833). No trigger, so no 'trigger' mode. */
   scopeMode: ScopeMode;
   scopeName: string;
+  /** Sender name the announcement goes out under (#6341 P4). '' = node name. */
+  senderName: string;
 }
 
 interface MeshCoreChannelRow {
@@ -68,6 +73,7 @@ const DEFAULTS: AutoAnnounceSettings = {
   advertMode: DEFAULT_MESHCORE_ADVERT_MODE,
   scopeMode: 'inherit',
   scopeName: '',
+  senderName: '',
 };
 
 const TOKENS = MESHCORE_AUTOMATION_TOKENS;
@@ -124,6 +130,7 @@ export const MeshCoreAutoAnnounceSection: React.FC<MeshCoreAutoAnnounceSectionPr
             : (json.data.advertEnabled ? 'flood' : DEFAULT_MESHCORE_ADVERT_MODE),
           scopeMode: (json.data.scopeMode as ScopeMode) || 'inherit',
           scopeName: json.data.scopeName || '',
+          senderName: json.data.senderName || '',
         };
         setSettings(s);
         setInitial(s);
@@ -197,7 +204,8 @@ export const MeshCoreAutoAnnounceSection: React.FC<MeshCoreAutoAnnounceSectionPr
       settings.advertDelaySeconds !== initial.advertDelaySeconds ||
       settings.advertMode !== initial.advertMode ||
       settings.scopeMode !== initial.scopeMode ||
-      settings.scopeName !== initial.scopeName,
+      settings.scopeName !== initial.scopeName ||
+      settings.senderName !== initial.senderName,
     );
   }, [settings, initial, loaded]);
 
@@ -237,6 +245,7 @@ export const MeshCoreAutoAnnounceSection: React.FC<MeshCoreAutoAnnounceSectionPr
             advertMode: settings.advertMode,
             scopeMode: settings.scopeMode,
             scopeName: settings.scopeName,
+            senderName: settings.senderName,
           }),
         },
       );
@@ -282,19 +291,17 @@ export const MeshCoreAutoAnnounceSection: React.FC<MeshCoreAutoAnnounceSectionPr
 
   const insertToken = (token: string) => {
     const ta = textareaRef.current;
-    if (!ta) {
-      update('message', settings.message + token);
-      return;
-    }
-    const start = ta.selectionStart;
-    const end = ta.selectionEnd;
-    const next = settings.message.substring(0, start) + token + settings.message.substring(end);
-    update('message', next);
+    const { text, caret } = insertTokenAtSelection(
+      settings.message,
+      token,
+      ta ? { start: ta.selectionStart, end: ta.selectionEnd } : null,
+    );
+    update('message', text);
+    if (!ta) return;
     // Restore caret after the inserted token on next paint
     requestAnimationFrame(() => {
       ta.focus();
-      const pos = start + token.length;
-      ta.setSelectionRange(pos, pos);
+      ta.setSelectionRange(caret, caret);
     });
   };
 
@@ -346,6 +353,7 @@ export const MeshCoreAutoAnnounceSection: React.FC<MeshCoreAutoAnnounceSectionPr
     <>
       <ConfigSection
         title={t('meshcore.automation.announce.title', 'Auto-Announce')}
+        notice={<AutomationEngineNote />}
         enabled={settings.enabled}
         onEnabledChange={(v) => update('enabled', v)}
         enableLabel={t('meshcore.automation.announce.title', 'Auto-Announce')}
@@ -533,6 +541,15 @@ export const MeshCoreAutoAnnounceSection: React.FC<MeshCoreAutoAnnounceSectionPr
               idPrefix="announce"
               value={{ scopeMode: settings.scopeMode, scopeName: settings.scopeName }}
               onChange={(v) => setSettings((s) => ({ ...s, scopeMode: v.scopeMode ?? 'inherit', scopeName: v.scopeName ?? '' }))}
+            />
+          </div>
+          <div style={{ marginTop: '0.5rem' }}>
+            <SenderNameField
+              baseUrl={baseUrl}
+              sourceId={sourceId}
+              idPrefix="announce"
+              value={settings.senderName}
+              onChange={(name) => setSettings((s) => ({ ...s, senderName: name ?? '' }))}
             />
           </div>
         </div>

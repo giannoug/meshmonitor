@@ -6,10 +6,12 @@ import meshtasticProtobufService from './meshtasticProtobufService.js';
 import protobufService from './protobufService.js';
 import { MeshtasticManager } from './meshtasticManager.js';
 import databaseService from '../services/database.js';
+import type { MeshPacket } from './protobufLoader.js';
 import type { DbMessage } from '../db/types.js';
 import { getEffectiveDbNodePosition } from './utils/nodeEnhancer.js';
 import { MODEM_PRESET_CHANNEL_NAMES } from '../utils/loraFrequency.js';
 import { getMaxNodeAgeHours } from './services/nodeDisplaySettings.js';
+import { PortNum } from './constants/meshtastic.js';
 import { safeJson } from './utils/redactSecrets.js';
 
 const require = createRequire(import.meta.url);
@@ -121,11 +123,9 @@ export class VirtualNodeServer extends EventEmitter {
   private readonly CLIENT_TIMEOUT_MS = 300000; // 5 minutes of inactivity before disconnect
   private readonly CLEANUP_INTERVAL_MS = 60000; // Check for inactive clients every minute
 
-  // Admin portnums to block (security)
-  private readonly BLOCKED_PORTNUMS = [
-    6,   // ADMIN_APP
-    8,   // NODEINFO_APP (can trigger config changes)
-  ];
+  // Admin portnums to block (security). Waypoints and NodeInfo are user
+  // traffic and pass through.
+  private readonly BLOCKED_PORTNUMS: readonly number[] = [PortNum.ADMIN_APP];
 
   // ── Message replay (#6160) ──────────────────────────────────────────────
   // Android freezes the Meshtastic app and MeshMonitor drops idle VN clients
@@ -477,7 +477,7 @@ export class VirtualNodeServer extends EventEmitter {
         // the app doesn't hang, and drop them silently. This applies
         // *regardless* of allowAdminCommands — the global guidance from
         // #2602 is "deletion is a MeshMonitor-only operation."
-        if (normalizedPortNum === 6) { // ADMIN_APP
+        if (normalizedPortNum === PortNum.ADMIN_APP) {
           const earlyAdminPayload = toRadio.packet.decoded?.payload;
           if (earlyAdminPayload) {
             try {
@@ -524,7 +524,7 @@ export class VirtualNodeServer extends EventEmitter {
         if (!this.allowAdminCommands && normalizedPortNum && this.BLOCKED_PORTNUMS.includes(normalizedPortNum)) {
           // Universal check: block addContact from ALL clients (including localhost)
           // addContact can corrupt the physical node's PKI key store (fixes #1487)
-          if (normalizedPortNum === 6) { // ADMIN_APP
+          if (normalizedPortNum === PortNum.ADMIN_APP) {
             const adminPayloadForContactCheck = toRadio.packet.decoded?.payload;
             if (adminPayloadForContactCheck) {
               try {
@@ -565,7 +565,7 @@ export class VirtualNodeServer extends EventEmitter {
             // Check if this is a favorite/unfavorite command - these should be intercepted
             // and processed locally to update the database (fixes #1000)
             const adminPayload = toRadio.packet.decoded?.payload;
-            if (adminPayload && normalizedPortNum === 6) { // ADMIN_APP
+            if (adminPayload) {
               try {
                 const adminMsg = protobufService.decodeAdminMessage(
                   adminPayload instanceof Uint8Array ? adminPayload : new Uint8Array(adminPayload)
@@ -620,7 +620,7 @@ export class VirtualNodeServer extends EventEmitter {
                 return;
               }
             } else {
-              // Non-admin blocked portnum (like NODEINFO_APP) - block it
+              // Admin packet with no payload - block it
               logger.warn(`Virtual node: Blocked admin command from ${clientId} (portnum ${normalizedPortNum}/${meshtasticProtobufService.getPortNumName(normalizedPortNum)})`);
               logger.warn(`Virtual node: Blocked packet details:`, safeJson({
                 from: toRadio.packet.from,
@@ -670,6 +670,18 @@ export class VirtualNodeServer extends EventEmitter {
               virtualNodeRequestId: toRadio.packet.id // Preserve for ACK matching
             });
             logger.debug(`Virtual node: Stored outgoing message in database with requestId: ${toRadio.packet.id}`);
+
+            // Issue #6436: mirror an outgoing text message to the OTHER connected
+            // clients, the same way a message sent from the web UI is relayed to
+            // every client. Without this, a message typed in one app never shows
+            // up in the other apps sharing this virtual node. The sender is
+            // excluded so its own app does not show the message twice. This is a
+            // local TCP write only: nothing extra goes over the air, and the
+            // receiving apps only display the packet (they do not resend it).
+            if (normalizedPortNum === PortNum.TEXT_MESSAGE_APP) { // (replies and reactions included)
+              const mirror = await this.buildClientMirrorFrame(toRadio.packet, overrideFrom, fromRadioMessage);
+              await this.broadcastToClients(mirror, clientId);
+            }
           }
         } catch (error) {
           logger.error(`Virtual node: Failed to process outgoing message locally:`, error);
@@ -943,6 +955,10 @@ export class VirtualNodeServer extends EventEmitter {
       // clients see the user-set custom location instead of stale device GPS
       // (issue #2847).
       const effPos = getEffectiveDbNodePosition(node);
+      // Flags only the radio knows (#5921). A node the radio did not list was
+      // still heard by this source, so it counts as heard on LoRa unless MQTT
+      // brought it; absent, Android 2.8.x badges it "unheard".
+      const flags = this.config.meshtasticManager.getDeviceNodeFlags(node.nodeNum);
       const nodeInfoMessage = await meshtasticProtobufService.createNodeInfo({
         nodeNum: node.nodeNum,
         user: {
@@ -952,6 +968,11 @@ export class VirtualNodeServer extends EventEmitter {
           hwModel: node.hwModel || 0,
           role: node.role ?? undefined,
           publicKey: node.publicKey ?? undefined,
+          // User flags (#6575). The radio's own value for is_unmessagable wins,
+          // because the DB stores "unset" as false; without it, only a stored
+          // true is sent and an unset field stays unset.
+          isLicensed: node.isLicensed ? true : false,
+          isUnmessagable: flags?.isUnmessagable ?? (node.isUnmessagable ? true : undefined),
         },
         position: (effPos.latitude != null && effPos.longitude != null) ? {
           latitude: effPos.latitude,
@@ -971,6 +992,10 @@ export class VirtualNodeServer extends EventEmitter {
         hopsAway: node.hopsAway ?? undefined,
         viaMqtt: node.viaMqtt ? true : false,
         isFavorite: node.isFavorite ? true : false,
+        isKeyManuallyVerified: flags?.isKeyManuallyVerified,
+        isMuted: flags?.isMuted,
+        hasXeddsaSigned: flags?.hasXeddsaSigned,
+        heardOnCurrentLora: flags?.heardOnCurrentLora ?? !node.viaMqtt,
       });
 
       if (nodeInfoMessage) {
@@ -1195,13 +1220,15 @@ export class VirtualNodeServer extends EventEmitter {
   }
 
   /**
-   * Broadcast a message to all connected clients
+   * Broadcast a message to all connected clients, optionally skipping one
+   * (the client the message came from, #6436).
    */
-  public async broadcastToClients(data: Uint8Array): Promise<void> {
+  public async broadcastToClients(data: Uint8Array, excludeClientId?: string): Promise<void> {
     const frame = this.createFrame(data);
     const promises: Promise<void>[] = [];
 
     for (const [clientId, client] of this.clients.entries()) {
+      if (clientId === excludeClientId) continue;
       // Skip clients with destroyed sockets
       if (client.socket.destroyed || !client.socket.writable) {
         logger.debug(`Virtual node: Skipping broadcast to ${clientId} (socket not writable)`);
@@ -1380,11 +1407,11 @@ export class VirtualNodeServer extends EventEmitter {
     }, this.REPLAY_SETTLE_MS);
   }
 
-  /** Stored text messages only (portnum 1, reactions/replies included); skip
+  /** Stored text messages only (TEXT_MESSAGE_APP, reactions/replies included); skip
    *  MeshMonitor's own notes and the app's own sends; DMs only when they
    *  involve the local node. */
   private isReplayableMessage(m: DbMessage, localNodeNum: number): boolean {
-    if (Number(m.portnum) !== 1) { // TEXT_MESSAGE_APP (reactions and replies included)
+    if (Number(m.portnum) !== PortNum.TEXT_MESSAGE_APP) { // reactions and replies included
       return false;
     }
     if (!String(m.id).includes('_')) {
@@ -1400,6 +1427,49 @@ export class VirtualNodeServer extends EventEmitter {
       return from === localNodeNum || to === localNodeNum; // DM must involve the local node
     }
     return channel >= 0 && channel <= 7;
+  }
+
+  /**
+   * Issue #6595: the copy of a client's text message that is mirrored to the
+   * other virtual-node clients (#6436) must look like the packet the radio
+   * actually sends. A client such as termtastic hands the radio a plain
+   * decoded DM and lets the firmware PKI-encrypt it, so `pki_encrypted` is
+   * unset on the packet we receive. The Android app files PKI DMs under
+   * PKC_CHANNEL_INDEX and everything else under the packet's channel, so the
+   * mirrored copy landed in a different conversation from the peer's replies
+   * (which arrive PKI-encrypted). When the DM goes to a peer with a known public
+   * key and no key mismatch, re-encode the mirror with `pki_encrypted = true`,
+   * matching the web-UI path (#6162). Channel messages and broadcasts are
+   * returned unchanged.
+   */
+  private async buildClientMirrorFrame(
+    packet: (MeshPacket & { pkiEncrypted?: boolean }) | undefined,
+    overrideFrom: number | undefined,
+    fallback: Uint8Array,
+  ): Promise<Uint8Array> {
+    try {
+      if (!packet || packet.pkiEncrypted) {
+        return fallback;
+      }
+      const to = Number(packet.to) >>> 0;
+      if (!to || to === 0xffffffff) {
+        return fallback; // broadcast / channel message
+      }
+      const localNodeNum = this.config.meshtasticManager.getLocalNodeInfo()?.nodeNum;
+      if (localNodeNum !== undefined && to === Number(localNodeNum) >>> 0) {
+        return fallback; // addressed to ourselves, never PKI-encrypted
+      }
+      const node = await databaseService.nodes.getNode(to, this.config.meshtasticManager.sourceId);
+      if (!node?.publicKey || node.keyMismatchDetected) {
+        return fallback;
+      }
+      const marked: MeshPacket & { pkiEncrypted: boolean } = { ...packet, pkiEncrypted: true };
+      const rebuilt = await meshtasticProtobufService.createFromRadioWithPacket(marked, overrideFrom);
+      return rebuilt ?? fallback;
+    } catch (error) {
+      logger.debug('Virtual node: could not mark mirrored DM as PKI-encrypted, sending as received:', error);
+      return fallback;
+    }
   }
 
   /**
@@ -1493,6 +1563,7 @@ export class VirtualNodeServer extends EventEmitter {
           replyId: m.replyId ?? null,
           emoji: m.emoji ?? null,
           pkiEncrypted,
+          isAutomation: m.isAutomation ?? null,
         });
         if (data) {
           await this.sendToClient(clientId, data);

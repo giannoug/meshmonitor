@@ -44,9 +44,9 @@ Per-source resources:
 - `GET /api/v1/sources/{sourceId}/packets`
 - `GET /api/v1/sources/{sourceId}/status`
 - `GET /api/v1/sources/{sourceId}/nodes/{nodeId}/position-history`
+- `GET /api/v1/sources/{sourceId}/solar?nodeId=&start=&end=`
 
 Deployment-global (no sourceId):
-- `GET /api/v1/solar`
 - `GET /api/v1/channel-database`
 
 ### What a token can read
@@ -97,10 +97,10 @@ The read endpoints serve MeshCore sources as well as Meshtastic ones: `nodes`, `
 | Endpoint | What a MeshCore source returns |
 | --- | --- |
 | `GET …/nodes` | Contacts, with role, name and last-heard. Positions follow `nodes:viewOnMap`. A private position override needs `nodes_private:read`. |
-| `GET …/channels` | Channel slots. Slots above 7 need `messages:read`. |
+| `GET …/channels` | Channel slots. Slots above 7 need `messages:read`. A slot's `psk` (the channel secret) shows only to admins and to users with `channel_<n>:write` on slots 0 to 7; `messages:read` shows the slot, never the secret. |
 | `GET …/messages` | Channel and direct messages. `timestamp` is the sender's clock. `since` and the sort order use arrival time (`createdAt`). |
 | `GET …/packets` | The MeshCore packet log, in snake_case (`payload_type`, `route_type`, `path_hops`, `node_key`). Takes `payload_type`, `route_type`, `since`, `limit` and `offset`. A group packet you may read carries `plaintext`. The packet monitor must be on for the source. |
-| `GET …/traceroutes` | Traces started from MeshMonitor. There is no return leg: `routeBack` and `snrBack` are `null`. `route` holds synthetic node numbers (`4294967295` when a hop did not resolve). `hops[]` lists each hop's `publicKey`, `hash` and `snr`. |
+| `GET …/traceroutes` | Traces started from MeshMonitor, as a round trip. `fromNode*` is your radio and `toNode*` is the target or the turnaround hop; `routeBack` and `snrBack` hold the return leg. `route` holds synthetic node numbers (`4294967295` when a hop did not resolve). `hops[]` lists each hop's `publicKey`, `hash` and `snr`. |
 | `GET …/network` | Node and trace counts for the source. |
 
 The Meshtastic-only packet filters `portnum`, `from_node`, `to_node`, `channel` and `encrypted` answer `400` with code `UNSUPPORTED_FILTER` on a MeshCore source.
@@ -110,7 +110,7 @@ The Meshtastic-only packet filters `portnum`, `from_node`, `to_node`, `channel` 
 Send a message through a MeshCore source. The request goes to the radio.
 
 ::: warning Airtime cost
-A MeshCore channel message is a flood. Every repeater in range sends it again. A 100-character channel message costs about 0.46 s of airtime × (1 + the number of repeaters that hear it) per send on the US narrow presets. The rate limit is 30 messages per minute per client (set by `RATE_LIMIT_MESSAGES`). A script that sends at that limit can saturate a busy mesh. Send the least you can. Do not loop a send on a timer without a cap of your own.
+A MeshCore channel message is a flood. Every repeater in range sends it again. A 100-character channel message costs about 0.46 s of airtime × (1 + the number of repeaters that hear it) per send on the US narrow presets. The rate limit is 30 messages per minute per client (set by `RATE_LIMIT_MESSAGES`). The limit also covers `POST /api/messages/send`. One bucket per client IP is shared across all send routes, and a limited request gets `429` with `code: "RATE_LIMITED"` and `retryAfterSeconds`. A script that sends at that limit can saturate a busy mesh. Send the least you can. Do not loop a send on a timer without a cap of your own.
 :::
 
 Body:
@@ -190,6 +190,7 @@ Two actions run on a MeshCore source. Name the target in `destination` (or `node
   - On Meshtastic, `type` is `device`, `environment`, `airQuality` or `power`. The default is `device`.
   - On MeshCore, `type` is required and is `status` or `lpp`. Any other value answers `400` `INVALID_INPUT`.
   - A MeshCore source allows one transmission per 60 seconds. A request inside that gate answers `429` `RATE_LIMITED` with a `Retry-After` header (seconds) and `retryAfter` in the body.
+  - Add `"wait": true` to opt in to the radio queue (#6493). The call then holds until the packet is sent (up to 180 s), instead of answering `429`. A newer request from the same user on the same source replaces a waiting one and the older call answers `409` `MESH_TX_SUPERSEDED`. An optional `requestId` (8 to 64 characters of `[A-Za-z0-9_-]`) lets you read the queue place with `GET /api/sources/:id/meshcore/tx-queue/:requestId`. See [API reference](API_REFERENCE.md#manual-meshcore-actions-wait-for-the-radio-slot-6493). Without `wait` the quick `429` stays.
   - Other errors: `409` `TX_DISABLED`, `503` `SOURCE_NOT_CONNECTED` or `TELEMETRY_UNAVAILABLE`.
 
 The other actions (`request-position`, `request-nodeinfo`, `request-neighbors`) are Meshtastic-only. On a MeshCore source they answer `400` `SOURCE_NOT_MESHTASTIC`.
@@ -294,7 +295,7 @@ POST /messages/send
 POST /rooms/login | /rooms/login-with-saved | /rooms/post
 POST /contacts/:publicKey/reset-path | /discover-path | /discover | /regions/discover
 POST /contacts/:publicKey/trace-path | /ping | /share
-POST /nodes/:publicKey/telemetry/poll
+POST /nodes/:publicKey/telemetry/poll | /telemetry/query
 POST /neighbors/request                       (only the remote-node branch; the
                                                 local/no-key branch is unaffected)
 GET  /contacts/:publicKey/neighbours           ← GET, not POST
@@ -1408,7 +1409,7 @@ curl -X POST \
 ```
 
 **Notes:**
-- Traceroutes are automatically scheduled every 3 minutes by the system
+- Auto Traceroute is off by default. When you turn it on, it sends one traceroute per interval (3-60 minutes, set per source)
 - Manual traceroutes can be useful for immediate path discovery
 - Results are stored in the database for historical analysis
 
@@ -1754,6 +1755,49 @@ Enable or disable Apprise notifications system-wide.
 
 ---
 
+## Solar Monitoring
+
+Per-node hourly sunlight from Open-Meteo (#6523). See [Solar Monitoring](../features/solar-monitoring.md).
+
+#### GET /api/solar/irradiance
+
+Hourly sunlight (W/m²) and cloud cover (%) at one node's grid cell. Needs the same read access as the node's telemetry, and a viewer who cannot see the node's position gets no points.
+
+**Query parameters:** `sourceId` (required), `nodeId` (`!hex` for Meshtastic, 64-hex public key for MeshCore), `start` and `end` (Unix seconds, at most 31 days apart).
+
+```json
+{
+  "success": true,
+  "data": {
+    "enabled": true,
+    "points": [
+      { "timestamp": 1704067200, "shortwaveRadiation": 420, "cloudCover": 15 }
+    ]
+  }
+}
+```
+
+`enabled` is `false` when Solar Monitoring is off. The v1 equivalent is `GET /api/v1/sources/{sourceId}/solar?nodeId=&start=&end=`.
+
+#### GET /api/solar/usage
+
+Admin only. Active nodes (heard in the last 7 days) and distinct cells per grid size, for the Settings call estimate.
+
+```json
+{
+  "success": true,
+  "data": {
+    "activeNodes": 1200,
+    "freeDailyBudget": 9000,
+    "cellsByGrid": { "0.05": 1100, "0.1": 900, "0.25": 400, "0.5": 120, "1": 30 }
+  }
+}
+```
+
+#### POST /api/solar/refresh
+
+Admin only. Starts one refresh pass and returns `{ "success": true, "data": { "started": true } }` at once. Cells refreshed within the interval are skipped, and the free-tier daily budget still applies.
+
 ## Analysis & Reports
 
 Cross-source analytical endpoints used by the **Analysis & Reports** workspace at `/reports`. All handlers resolve the requesting user's permitted source IDs (admin = all enabled; otherwise filtered via `nodes:read`) and intersect with the optional `sources` query parameter. Data is publicly routable but always filtered by permission.
@@ -1762,7 +1806,7 @@ Cross-source analytical endpoints used by the **Analysis & Reports** workspace a
 
 #### GET /api/analysis/solar-nodes
 
-Detects likely solar-powered nodes by analyzing battery and voltage telemetry over a lookback window. Returns the per-node solar score, recent daily charge/discharge patterns, and a chart-ready time series, alongside the hourly solar production overlay from the forecast.solar cache.
+Detects likely solar-powered nodes by analyzing battery and voltage telemetry over a lookback window. Returns the per-node solar score, recent daily charge/discharge patterns, a chart-ready time series and, per node, the hourly Open-Meteo sunlight (W/m²) at that node's grid cell (`solar_production`). A node whose position the caller cannot see, or any node while Solar Monitoring is off, has no `solar_production`.
 
 **Query Parameters:**
 - `lookback_days` (optional, default `7`, range `1`–`90`) — days of history to analyze
@@ -1802,11 +1846,11 @@ Detects likely solar-powered nodes by analyzing battery and voltage telemetry ov
           "charge_rate_per_hour": 3.5,
           "discharge_rate_per_hour": 0.9
         }
+      ],
+      "solar_production": [
+        { "timestamp": 1777316400000, "wattsPerM2": 427 }
       ]
     }
-  ],
-  "solar_production": [
-    { "timestamp": 1777316400000, "wattHours": 427 }
   ]
 }
 ```
@@ -1820,31 +1864,32 @@ curl -X GET "http://localhost:8080/api/analysis/solar-nodes?lookback_days=14"
 
 #### GET /api/analysis/solar-forecast
 
-Compares forecast.solar projections to the lookback's historical average and simulates each detected solar node's battery state across the forecast horizon. Surfaces nodes whose simulated minimum drops below the at-risk threshold (50% for batteries, 3.5 V for voltage metrics).
+For each detected solar node, compares the daily sunlight forecast (Wh/m², from Open-Meteo at the node's grid cell) with that cell's average over its stored past days, and simulates the node's battery state across the forecast days. Surfaces nodes whose simulated minimum drops below the at-risk threshold (50% for batteries, 3.5 V for voltage metrics).
 
 **Query Parameters:**
-- `lookback_days` (optional, default `7`, range `1`–`90`) — days of history to compute the historical average
+- `lookback_days` (optional, default `7`, range `1`–`90`) — days of telemetry used to detect solar nodes and their charge/discharge rates
 - `sources` (optional) — comma-separated source IDs (intersected with permitted sources)
 
 **Response:**
 ```json
 {
   "lookback_days": 7,
-  "historical_days_analyzed": 7,
-  "avg_historical_daily_wh": 4280.5,
   "low_output_warning": true,
-  "forecast_days": [
-    { "date": "2026-05-04", "forecast_wh": 3950.0, "avg_historical_wh": 4280.5, "pct_of_average": 92.3, "is_low": false },
-    { "date": "2026-05-05", "forecast_wh": 2475.0, "avg_historical_wh": 4280.5, "pct_of_average": 57.8, "is_low": true }
-  ],
-  "nodes_at_risk_count": 2,
+  "nodes_without_forecast": 1,
+  "nodes_at_risk_count": 1,
   "nodes_at_risk": [
     {
       "node_num": 1128074052,
-      "node_name": "0day Roof 🤖",
+      "node_name": "Roof Node",
       "metric_type": "batteryLevel",
       "current_battery": 78,
       "min_simulated_battery": 41.5,
+      "historical_days_analyzed": 9,
+      "avg_historical_daily_wh_m2": 4280.5,
+      "forecast_days": [
+        { "date": "2026-05-04", "forecast_wh_m2": 3950.0, "avg_historical_wh_m2": 4280.5, "pct_of_average": 92.3, "is_low": false },
+        { "date": "2026-05-05", "forecast_wh_m2": 2475.0, "avg_historical_wh_m2": 4280.5, "pct_of_average": 57.8, "is_low": true }
+      ],
       "simulation": [
         { "timestamp": "2026-05-04T12:00:00Z", "simulated_battery": 62.4, "phase": "sunrise", "forecast_factor": 0.92 },
         { "timestamp": "2026-05-04T19:00:00Z", "simulated_battery": 95.2, "phase": "peak",    "forecast_factor": 0.92 },
@@ -1857,9 +1902,11 @@ Compares forecast.solar projections to the lookback's historical average and sim
 ```
 
 **Notes:**
-- `forecast_factor` is `forecast_wh / avg_historical_wh`, clamped to `[0, 1.5]`. Each day's effective charge rate for a node is `node.avg_charge_rate_per_hour * forecast_factor`.
-- `low_output_warning` is `true` when any forecast day drops below 75% of the historical average.
-- The forecast horizon is bounded by the data available in the local forecast.solar cache (typically today + 1–2 days).
+- Daily insolation is the sum of a UTC day's hourly W/m² values (Wh/m²); only days with at least 22 stored hours count.
+- A node needs at least 3 full past days of sunlight data; nodes with less, or with no visible position, are counted in `nodes_without_forecast` and left out of `solar_simulations`.
+- `forecast_factor` is `forecast_wh_m2 / avg_historical_daily_wh_m2`, clamped to `[0, 1.5]`. Each day's effective charge rate for a node is `node.avg_charge_rate_per_hour * forecast_factor`.
+- `low_output_warning` is `true` when any node has a forecast day below 75% of its own average.
+- The horizon is today plus Open-Meteo's stored forecast days (typically today and tomorrow).
 
 **Example:**
 ```bash

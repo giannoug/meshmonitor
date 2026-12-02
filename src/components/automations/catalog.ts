@@ -10,7 +10,7 @@ import { MESHCORE_MAX_TEXT_BYTES } from '../../utils/meshcoreMessageLimits';
 import { MESHTASTIC_MAX_TEXT_BYTES, SPLIT_MAX_PARTS, SPLIT_PART_GAP_MS } from '../../utils/messageSplitLimits';
 import { HOP_COUNT_EMOJIS, HOP_EMOJI_MAX, MQTT_SOURCE_EMOJI } from '../../utils/hopEmoji';
 
-export type FieldKind = 'text' | 'number' | 'nodeNum' | 'textarea' | 'select' | 'checkbox' | 'variable' | 'emoji' | 'fieldselect' | 'sourceMulti' | 'sendSourceMulti' | 'channelMulti' | 'geofence' | 'scriptselect' | 'regionSelect' | 'nodeMulti' | 'automationSelect' | 'meshtasticSourceSelect' | 'forwardingSourceSelect' | 'resultTarget' | 'tracePaths' | 'datetimeLocal' | 'timeZone';
+export type FieldKind = 'text' | 'number' | 'nodeNum' | 'textarea' | 'select' | 'checkbox' | 'variable' | 'emoji' | 'fieldselect' | 'sourceMulti' | 'sendSourceMulti' | 'channelMulti' | 'geofence' | 'scriptselect' | 'regionSelect' | 'nodeMulti' | 'automationSelect' | 'meshtasticSourceSelect' | 'senderNameSelect' | 'forwardingSourceSelect' | 'resultTarget' | 'tracePaths' | 'datetimeLocal' | 'timeZone';
 
 export interface FieldOpt { value: string; label: string; }
 export interface FieldGroup { label: string; options: FieldOpt[]; }
@@ -23,6 +23,8 @@ export interface FieldDef {
   /** Grouped options for `fieldselect` (event / node / telemetry). Computed at render time. */
   groups?: FieldGroup[];
   placeholder?: string;
+  /** Value defaultParams() seeds on a NEW block (#6566). Saved rules keep what they have. */
+  initial?: unknown;
   /**
    * Optional per-trigger placeholders for tokenised message fields. When the
    * current WHEN trigger matches a key, that string wins over `placeholder`.
@@ -191,6 +193,24 @@ export const TRIGGERS: BlockDef[] = [
         placeholder: 'e.g. (?i)^(test|ping)', advanced: true,
         help: 'A regular expression matched against the message text. '
           + 'Case-sensitive, unlike "Text contains" above — prefix with (?i) to ignore case, e.g. (?i)^(test|ping).',
+      },
+      // #6449: Meshtastic `is_automation` bit (Data.bitfield bit 2). 'human' MUST
+      // be first: defaultParams() seeds it, so a NEW rule ignores bot traffic by
+      // default (a bot-to-bot loop guard). A rule saved before this field existed
+      // has no param and the engine treats it as 'any' (absentValue).
+      {
+        name: 'senderKind', label: 'Sent by', kind: 'select',
+        options: [
+          { value: 'human', label: 'People only (skip automated messages)' },
+          { value: 'any', label: 'Anyone' },
+          { value: 'automation', label: 'Automations only' },
+        ],
+        absentValue: 'any',
+        warningByValue: {
+          any: 'A rule that replies to automated messages can answer another bot, which answers back. Set a cooldown.',
+          automation: 'A rule that replies to automated messages can answer another bot, which answers back. Set a cooldown.',
+        },
+        help: 'Meshtastic senders can flag a message as sent by a bot or script. The flag is self-reported; a message without it, and every MeshCore or Reticulum message, counts as sent by a person.',
       },
       { name: 'channels', label: 'On channels', kind: 'channelMulti', advanced: true, help: 'Match messages that arrive on ANY of these channels (unified by name across your sources). An OR-list — leave none to match any channel. When set, this overrides the single-channel fields below.' },
       { name: 'channelName', label: 'On channel (name)', kind: 'text', placeholder: 'any', advanced: true, help: 'Match by channel name (case-insensitive) — portable across sources where the same channel sits in a different slot. Preferred over the channel # below. Ignored when "On channels" above is set.' },
@@ -390,8 +410,8 @@ export const TRIGGERS: BlockDef[] = [
   },
   {
     type: 'trigger.clockOutOfSync',
-    label: 'A MeshCore node’s clock is out of sync',
-    description: 'Fires when a MeshCore node’s clock is off by more than the threshold on two samples in a row, and again only after a sample in sync. MeshMonitor measures this passively from adverts it already hears (and from the attached device’s own clock), so no packet is sent. A repeater whose clock was never set reads “Clock not set”. The firmware refuses to move a clock backwards, so only a clock that is behind can be fixed by a time sync. MQTT sources are not sampled. Meshtastic is not wired yet.',
+    label: 'A node’s clock is out of sync',
+    description: 'Fires when a node’s clock is off by more than the threshold on two samples in a row, and again only after a sample in sync. MeshMonitor measures this passively, so no packet is sent: from MeshCore adverts it already hears (and the attached device’s own clock), and from live Meshtastic LoRa telemetry and position packets. A MeshCore repeater whose clock was never set reads “Clock not set”; a Meshtastic node with no clock is skipped. The firmware refuses to move a clock backwards, so only a clock that is behind can be fixed by a time sync. Meshtastic MQTT sources are not sampled.',
     fields: [
       { name: 'thresholdSeconds', label: 'Off by more than (seconds)', kind: 'number', placeholder: String(CLOCK_OUT_OF_SYNC_DEFAULT_SECONDS), help: `Whole seconds, ${CLOCK_OUT_OF_SYNC_MIN_SECONDS} to ${CLOCK_OUT_OF_SYNC_MAX_SECONDS}. The floor covers relay delay and a repeater clock that reads to the minute.` },
       COOLDOWN,
@@ -461,6 +481,8 @@ const EVENT_NUMERIC: Record<string, FieldOpt[]> = {
     // `viaMqtt` above, which is the packet's own upstream relay flag and is
     // routinely 1 on messages our radio did receive over RF.
     { value: 'viaMqttSource', label: 'Came in via an MQTT source (1 = yes, 0 = over RF)' },
+    // #6449: the sender's Meshtastic is_automation bit.
+    { value: 'isAutomation', label: 'Sent by an automation (1 = yes, 0 = person or unknown)' },
   ],
   'trigger.telemetry': [{ value: 'value', label: 'Reading value' }, { value: 'nodeNum', label: 'Node #' }],
   'trigger.meshBeacon': [
@@ -817,6 +839,11 @@ export const ACTIONS: BlockDef[] = [
         name: 'scopeName', label: 'Region', kind: 'regionSelect', advanced: true, tokens: true,
         placeholder: 'e.g. paris', help: 'Used when MeshCore scope is "A specific region".',
       },
+      {
+        name: 'senderName', label: 'Send as', kind: 'senderNameSelect', advanced: true,
+        placeholder: 'Node name',
+        help: 'MeshCore channel sends only; a source that does not allow this name sends under its own name.',
+      },
     ],
   },
   {
@@ -1055,6 +1082,30 @@ export const ACTIONS: BlockDef[] = [
       // first; AutomationBuilder writes whichever the user picks.
       { name: 'resultVariable', label: 'Store result in', kind: 'resultTarget', advanced: true, help: 'Optional. A variable keeps the script’s output after the run — use a "json" variable and index it later as {{ var.name.field }}. “This run only” keeps it just until this run ends, with no variable to define.' },
       { name: 'timeoutSeconds', label: 'Timeout (seconds)', kind: 'number', advanced: true, placeholder: '30' },
+    ],
+  },
+  {
+    type: 'action.aiSummarize',
+    label: 'Summarize channels (AI)',
+    description: 'Summarize recent messages from one or more channels with the AI endpoint set in Global Settings → AI channel summaries. Sends nothing over the mesh. Add a Notify step after it with {{ steps.summary.output }} in the body to send the summary. When the channels are too quiet, the run stops here so no empty summary goes out. The messages, with sender names, go to that endpoint.',
+    fields: [
+      { name: 'sourceIds', label: 'Sources', kind: 'sourceMulti', help: 'Which sources to read the channels from.' },
+      { name: 'channels', label: 'Channels', kind: 'channelMulti', help: 'Channels to summarize, matched by name on each source.' },
+      { name: 'outputName', label: 'Name the summary', kind: 'text', initial: 'summary', help: 'Later steps read the summary as {{ steps.NAME.output }}. Lower-case letters, digits and _, starting with a letter.' },
+      {
+        name: 'window', label: 'Messages from', kind: 'select',
+        options: [
+          { value: 'hours', label: 'The last N hours' },
+          { value: 'sinceLastRun', label: 'Since this automation last ran' },
+        ],
+        help: '"Since last run" starts at the last completed run, so a failed run’s messages are picked up next time. The first run uses the hours below.',
+      },
+      { name: 'lookbackHours', label: 'Hours', kind: 'number', placeholder: '24' },
+      { name: 'excludeAutomated', label: 'Leave out automated messages', kind: 'checkbox', initial: true, help: 'Drops Meshtastic messages flagged as automated (auto-replies, bots, MeshMonitor’s own automations). MeshCore messages carry no such flag.' },
+      { name: 'minMessages', label: 'Skip when fewer than', kind: 'number', placeholder: '1', help: 'With fewer messages than this, nothing is summarized and the run stops.' },
+      { name: 'prompt', label: 'Extra instructions', kind: 'textarea', tokens: true, advanced: true, placeholder: 'e.g. Use bullet points. Highlight anything about the repeater.', help: 'Added to the built-in prompt.' },
+      { name: 'maxLength', label: 'Summary length (characters)', kind: 'number', advanced: true, help: 'Asks the model to stay under this many characters. Not a hard cut.' },
+      { name: 'maxInputChars', label: 'Transcript limit (characters)', kind: 'number', advanced: true, placeholder: '100000', help: 'The oldest messages are left out past this size, to fit the model’s context.' },
     ],
   },
   {

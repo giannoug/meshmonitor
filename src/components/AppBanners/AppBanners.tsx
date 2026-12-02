@@ -12,6 +12,12 @@ const UPDATING_DOCS_URL = 'https://yeraze.github.io/meshmonitor/configuration/up
 /** localStorage key for the per-version dismissal of the update banner. */
 export const DISMISSED_UPDATE_VERSION_KEY = 'meshmonitor_dismissed_update_version';
 
+/**
+ * localStorage key prefix for a dismissed config-issue banner (#6642). The
+ * value is the message that was dismissed, so a changed message shows again.
+ */
+export const DISMISSED_CONFIG_ISSUE_KEY_PREFIX = 'meshmonitor_dismissed_config_issue:';
+
 interface AppBannersProps {
   isTxDisabled: boolean;
   /**
@@ -27,6 +33,11 @@ interface AppBannersProps {
    * Phase 2 WP5). Does not affect `showTxBanner` or any offset arithmetic.
    */
   isMeshCore?: boolean;
+  /**
+   * #6181: the Meshtastic node has LoRaConfig.transparent_mode on, so it hands
+   * up raw encrypted frames and MeshMonitor decodes and sends nothing.
+   */
+  isTransparentMode?: boolean;
   configIssues: ConfigIssue[];
   updateAvailable: boolean;
   latestVersion: string;
@@ -42,10 +53,19 @@ function readDismissedVersion(): string | null {
   }
 }
 
+function readDismissedIssue(type: string): string | null {
+  try {
+    return localStorage.getItem(DISMISSED_CONFIG_ISSUE_KEY_PREFIX + type);
+  } catch {
+    return null;
+  }
+}
+
 export const AppBanners: React.FC<AppBannersProps> = ({
   isTxDisabled,
   isUdpRelay = false,
   isMeshCore = false,
+  isTransparentMode = false,
   configIssues,
   updateAvailable,
   latestVersion,
@@ -55,6 +75,20 @@ export const AppBanners: React.FC<AppBannersProps> = ({
   const { t } = useTranslation();
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(readDismissedVersion);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
+  // Dismissals made this session, by issue type; storage covers earlier ones.
+  const [dismissedIssues, setDismissedIssues] = useState<Record<string, string>>({});
+  const visibleIssues = configIssues.filter(
+    issue => (dismissedIssues[issue.type] ?? readDismissedIssue(issue.type)) !== issue.message
+  );
+
+  const handleDismissIssue = (issue: ConfigIssue) => {
+    try {
+      localStorage.setItem(DISMISSED_CONFIG_ISSUE_KEY_PREFIX + issue.type, issue.message);
+    } catch {
+      // Storage unavailable: hidden for this session only.
+    }
+    setDismissedIssues(prev => ({ ...prev, [issue.type]: issue.message }));
+  };
 
   // Re-sync from storage if another tab dismissed/cleared it.
   useEffect(() => {
@@ -110,6 +144,12 @@ export const AppBanners: React.FC<AppBannersProps> = ({
   // but UDP Broadcast relays them (#4394). Both occupy the same slot, so the
   // offsets below count them as one.
   const showTxBanner = isTxDisabled || isUdpRelay;
+  // Banners stacked above the config-issue and update banners.
+  const fixedBannersAbove = [showTxBanner, isTransparentMode].filter(Boolean).length;
+  const offsetFor = (bannersAbove: number) =>
+    bannersAbove === 0
+      ? 'var(--app-header-height)'
+      : `calc(var(--app-header-height) + (var(--banner-height) * ${bannersAbove}))`;
 
   return (
     <>
@@ -126,14 +166,22 @@ export const AppBanners: React.FC<AppBannersProps> = ({
         </div>
       )}
 
+      {/* LoRa transparent mode Warning Banner (#6181) */}
+      {isTransparentMode && (
+        <div
+          className="warning-banner"
+          role="alert"
+          data-testid="transparent-mode-banner"
+          style={{ top: offsetFor(showTxBanner ? 1 : 0) }}
+        >
+          <UiIcon name="alert" /> {t('banners.transparent_mode')}
+        </div>
+      )}
+
       {/* Configuration Issue Warning Banners */}
-      {configIssues.map((issue, index) => {
+      {visibleIssues.map((issue, index) => {
         // Calculate how many banners are above this one
-        const bannersAbove = [showTxBanner].filter(Boolean).length + index;
-        const topOffset =
-          bannersAbove === 0
-            ? 'var(--app-header-height)'
-            : `calc(var(--app-header-height) + (var(--banner-height) * ${bannersAbove}))`;
+        const topOffset = offsetFor(fixedBannersAbove + index);
 
         return (
           <div key={issue.type} className="warning-banner" style={{ top: topOffset }}>
@@ -146,6 +194,13 @@ export const AppBanners: React.FC<AppBannersProps> = ({
             >
               {t('banners.learn_more')} <UiIcon name="forward" size={14} />
             </a>
+            <button
+              className="banner-dismiss config-issue-dismiss"
+              onClick={() => handleDismissIssue(issue)}
+              aria-label={t('banners.config_dismiss')}
+            >
+              <UiIcon name="close" size={16} />
+            </button>
           </div>
         );
       })}
@@ -154,11 +209,7 @@ export const AppBanners: React.FC<AppBannersProps> = ({
       {showUpdateBanner &&
         (() => {
           // Calculate total warning banners above the update banner
-          const warningBannersCount = [showTxBanner].filter(Boolean).length + configIssues.length;
-          const topOffset =
-            warningBannersCount === 0
-              ? 'var(--app-header-height)'
-              : `calc(var(--app-header-height) + (var(--banner-height) * ${warningBannersCount}))`;
+          const topOffset = offsetFor(fixedBannersAbove + visibleIssues.length);
 
           return (
             <div className="update-banner" style={{ top: topOffset }}>

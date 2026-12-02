@@ -19,7 +19,8 @@ import { planMeshCoreTextParts } from '../../utils/meshcoreSplitPlan.js';
 import { planAutomatedTextParts } from '../../utils/automatedTextSplit.js';
 import { MESHTASTIC_MAX_TEXT_BYTES } from '../../../utils/messageSplitLimits.js';
 import { sourceManagerRegistry } from '../../sourceManagerRegistry.js';
-import { isMeshtasticManager } from '../../sourceManagerTypes.js';
+import { isMeshtasticManager, isMeshCoreManager } from '../../sourceManagerTypes.js';
+import { automatedSenderNameMaxBytes } from '../../utils/meshcoreSenderNameRequest.js';
 import {
   categoryOf,
   stepOutputNameOf,
@@ -79,6 +80,8 @@ export interface SimEventInput {
   snr?: number;
   rssi?: number;
   viaMqtt?: boolean;
+  /** Sender set the Meshtastic is_automation bit (#6449). */
+  isAutomation?: boolean;
   // node
   nodeNum?: number;
   changed?: string[];
@@ -200,7 +203,13 @@ function recordingDeps(
         const meshtastic = typeof a.destination === 'number' || (m !== undefined && isMeshtasticManager(m));
         plannedParts = meshtastic
           ? planAutomatedTextParts(a.text, { maxBytes: MESHTASTIC_MAX_TEXT_BYTES, split: true }).parts.length
-          : planMeshCoreTextParts(a.text, { isDm: typeof a.destination === 'string', split: true }).parts.length;
+          : planMeshCoreTextParts(a.text, {
+              isDm: typeof a.destination === 'string', split: true,
+              // #6341 P4: a sender name sets the cap to the smaller of raw and normal.
+              maxBytesOverride: a.senderName && typeof a.destination !== 'string'
+                ? automatedSenderNameMaxBytes(a.senderName, m && isMeshCoreManager(m) ? m.getLocalNode()?.name : undefined)
+                : undefined,
+            }).parts.length;
       }
       return { action: 'sendMessage', ...a, ...(plannedParts !== undefined ? { plannedParts } : {}) };
     },
@@ -214,6 +223,9 @@ function recordingDeps(
     async notify(a) { return { action: 'notify', ...a }; },
     // Dry-run must never write a waypoint or key the mesh — report the resolved params.
     async broadcastWaypoint(a) { return { action: 'broadcastWaypoint', ...a }; },
+    // #6566: the Test panel never calls the AI endpoint. A sample output for
+    // the step (set below) stands in for the summary.
+    async summarizeChannels() { return { messageCount: 0, summary: '(AI summary — not generated in a test run)' }; },
     // Dry-run must never spawn a process — report success without executing.
     async runScript() { return { success: true, stdout: '' }; },
     // Dry-run must never actually wait — resolve the pause instantly.
@@ -247,6 +259,11 @@ function stubData(
     },
     async getSourceProtocol(sourceId) {
       return live?.getSourceProtocol ? live.getSourceProtocol(sourceId).catch(() => null) : null;
+    },
+    // Read-only: the Test panel reports a send the airtime cutoff would hold
+    // back right now. Fails open like the live engine.
+    async getAirtimeGate(sourceId) {
+      return live?.getAirtimeGate ? live.getAirtimeGate(sourceId).catch(() => null) : null;
     },
   };
 }
@@ -317,6 +334,7 @@ function synthMessage(ev: SimEventInput, sourceId: string | null): DbMessage {
     rxSnr: ev.snr,
     rxRssi: ev.rssi,
     viaMqtt: ev.viaMqtt,
+    isAutomation: ev.isAutomation === true ? true : undefined,
     timestamp: 0,
     createdAt: 0,
   } as unknown as DbMessage;
@@ -516,6 +534,7 @@ export async function simulateAutomation(opts: SimulateOptions): Promise<SimResu
   const evalCtx: EngineEvalContext = {
     trigger: ctx, vars, data, varCtx: varContextFromTrigger(ctx), now, automationId: opts.automationId,
     stepOutputs: createStepOutputs(),
+    dryRun: true,
   };
 
   // #5636: a "Run a script" step that stores a run output "prints" its sample.
@@ -525,6 +544,10 @@ export async function simulateAutomation(opts: SimulateOptions): Promise<SimResu
   const depsFor = (n: AutomationNode): ActionDeps => {
     const name = stepOutputNameOf(n);
     if (!name || !Object.prototype.hasOwnProperty.call(samples, name)) return deps;
+    if (n.type === 'action.aiSummarize') {
+      const summary = String(samples[name] ?? '');
+      return { ...deps, summarizeChannels: async () => ({ messageCount: 0, summary }) };
+    }
     const stdout = String(samples[name] ?? '');
     return { ...deps, runScript: async () => ({ success: true, stdout, returnValue: parseScriptOutput(stdout).returnValue }) };
   };
