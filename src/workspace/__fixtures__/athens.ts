@@ -19,6 +19,7 @@ import type { ActivityItem } from '../../types/activity';
 import type { EnrichedNeighborInfo } from '../../contexts/MapContext';
 import type { MergePreview } from '../../types/nodeIdentityChange';
 import type { Waypoint } from '../../types/waypoint';
+import { PortNum } from '../../server/constants/meshtastic.js';
 
 export const SOURCE_IDS = {
   g2: 'src-g2',
@@ -188,7 +189,7 @@ function message(
   const fromNodeId = `!${fromNum.toString(16).padStart(8, '0')}`;
   const ts = (NOW_S - agoS) * 1000;
   return { id: `${SOURCE_IDS.g2}_${fromNum}_${n}`, from: fromNodeId, to: toNodeId, fromNodeId, toNodeId, text,
-    channel: channelId, portnum: 1, timestamp: ts, receivedAt: ts, hopStart: 3, hopLimit: 2, rxSnr: 6.5, rxRssi: -92, ...extra };
+    channel: channelId, portnum: PortNum.TEXT_MESSAGE_APP, timestamp: ts, receivedAt: ts, hopStart: 3, hopLimit: 2, rxSnr: 6.5, rxRssi: -92, ...extra };
 }
 
 const BROADCAST = '!ffffffff';

@@ -59,6 +59,7 @@ import { useChatRuntime } from './useChatRuntime';
 import { useSearchFocus } from './useSearchFocus';
 import styles from './ChannelThread.module.css';
 import dmStyles from './DmConversation.module.css';
+import { PortNum } from '../../server/constants/meshtastic.js';
 
 export interface DmConversationRouteProps {
   sourceId: string;
@@ -139,7 +140,7 @@ function DmConversation({ nodeId, deviceName }: { nodeId: string; deviceName: st
   const rows = useMemo(
     () =>
       view.messages
-        .filter((m) => (m.from === nodeId || m.to === nodeId) && m.to !== '!ffffffff' && m.channel === -1 && m.portnum === 1)
+        .filter((m) => (m.from === nodeId || m.to === nodeId) && m.to !== '!ffffffff' && m.channel === -1 && m.portnum === PortNum.TEXT_MESSAGE_APP)
         .sort((a, b) => getMessageSortTime(a) - getMessageSortTime(b)),
     [view.messages, nodeId],
   );

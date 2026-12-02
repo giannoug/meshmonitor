@@ -147,10 +147,11 @@ function OverviewSurface({ landing }: { landing: boolean }) {
     () => ({
       ageGate: { maxAgeHours: mapAgeHours, infraMaxAgeHours: infraAgeHours },
       hidePositionlessAdverts: hidePositionless,
+      repeatersOnly: m.showRepeatersOnly,
       ringColor,
       onSourceSelect,
     }),
-    [mapAgeHours, infraAgeHours, hidePositionless, ringColor, onSourceSelect],
+    [mapAgeHours, infraAgeHours, hidePositionless, m.showRepeatersOnly, ringColor, onSourceSelect],
   );
   const colourKey = unified && (colorNodesBySource || colorNodesByGateway)
     ? { title: colorNodesByGateway ? 'gateway' as const : 'source' as const, ids: colorNodesByGateway ? gatewayIds : colorSourceIds }

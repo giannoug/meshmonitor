@@ -314,6 +314,7 @@ export function useDeviceLayerGroups(p: DeviceLayerParams) {
     toggle('spread', t('map.spreadNodes', 'Spread Nodes'), m.spreadNodes, m.setSpreadNodes, {
       title: t('map.spreadNodesHelp', 'Offset low-precision nodes within their accuracy area so same-cell markers do not stack. Turn off to pin every node at exactly the position it reported.'),
     }),
+    toggle('repeaters-only', t('map.repeatersOnlyTitle', 'Show only repeaters and routers'), m.showRepeatersOnly, m.setShowRepeatersOnly),
     toggle('animations', t('map.showAnimations'), m.showAnimations, m.setShowAnimations),
     ...(packetMonitorAvailable ? [toggle('packet-monitor', t('workspace.map.packet_monitor'), showPacketMonitor, setShowPacketMonitor)] : []),
   ];

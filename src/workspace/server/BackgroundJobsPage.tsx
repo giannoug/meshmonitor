@@ -46,11 +46,11 @@ import { useReadOnly } from '../settings/kit/useFieldRegistry';
 import { AutoNumber, AutoSelect, AutoToggle, SavedLine } from '../settings/categories/autosave';
 import { useServerSettings } from '../settings/useAutosaveSetting';
 import KeyForm from './KeyForm';
-import { GRID_KM as SOLAR_GRID_KM } from '../../components/SolarMonitoringSettings';
 import {
   DEFAULT_SOLAR_GRID_SIZE,
   DEFAULT_SOLAR_REFRESH_HOURS,
   FREE_DAILY_BUDGET,
+  SOLAR_GRID_KM,
   SOLAR_GRID_SIZES,
   SOLAR_REFRESH_HOURS,
   callsPerDay,

@@ -7,7 +7,7 @@ import type { Marker as LeafletMarker } from 'leaflet';
 import { DeviceInfo } from '../types/device';
 import { TabType } from '../types/ui';
 import { transportCutoffSec, isMqttOnlySourceType } from '../utils/nodeTransport';
-import { getNodeTypeCategory, categoryGlyphFamily, markerRoleProps } from '../utils/nodeTypeCategory';
+import { getNodeTypeCategory, categoryGlyphFamily, markerRoleProps, isRepeaterClassNode } from '../utils/nodeTypeCategory';
 import { effectiveMapMaxAgeHours } from '../utils/mapAge';
 import { filterNodeList, isSecurityFlagged } from '../utils/nodeAdvancedFilter';
 import { resolveClusterZoomThreshold, resolveClusteredMapCenterTargetZoom } from '../utils/mapZoomAnimation';
@@ -74,7 +74,6 @@ import {
   buildAccuracyRegions,
   buildEstimatedRadii,
   buildNeighborLinks,
-  countAgedOutOnMap,
   passesMapFilters as passesDeviceMapFilters,
   type MapNodeFilter,
 } from './map/deviceMapModel';
@@ -1488,14 +1487,20 @@ const NodesTabComponent: React.FC<NodesTabProps> = ({
     tracerouteNodeNums,
     mapAgeCutoffSeconds,
     aircraftDisplayMode,
-    showRepeatersOnly,
-    currentNodeId,
     publicViewActive: publicView.active,
   };
-  const passesMapFilters = (node: DeviceInfo): boolean => passesDeviceMapFilters(node, mapNodeFilter);
+  const passesMapFilters = (node: DeviceInfo): boolean => {
+    if (!passesDeviceMapFilters(node, mapNodeFilter)) return false;
+    // Repeaters only (#5891): the local node stays; favourites do not.
+    if (showRepeatersOnly && node.user?.id !== currentNodeId && !isRepeaterClassNode(node)) return false;
+    return true;
+  };
   const visibleMapNodes = nodesWithPosition.filter(passesMapFilters);
-  // "N aged out" hint (#5364/#5365 Phase 2), counted as the map draws (deviceMapModel).
-  const agedOutCountOnMap = countAgedOutOnMap([...processedWithPosition, ...agedOutWithPosition], mapNodeFilter);
+  // "N aged out" hint (#5364/#5365 Phase 2): counted from the SAME filtered
+  // set the map draws with the checkbox on — never from every node (the
+  // Phase 1 count bug) — and independent of the checkbox itself.
+  const agedOutCountOnMap = [...processedWithPosition, ...agedOutWithPosition]
+    .filter(node => isAgedOutAircraft(node) && passesMapFilters(node)).length;
   // #4835: live packet traffic resolves each flight against the nodes this
   // map draws, at their marker positions. Built only while the layer is on.
   const [packetFlightsStats, setPacketFlightsStats] = useState<PacketFlightStats | null>(null);

@@ -18,6 +18,8 @@ import type { NodeSourceRef } from '../Dashboard/DashboardNodePopup';
 export interface AnalysisSurface {
   ageGate?: { maxAgeHours: number; infraMaxAgeHours: number };
   hidePositionlessAdverts?: boolean;
+  /** #5891 on the Workspace Overview: markers of repeater-class nodes only, the local node kept (DashboardMap's rule). */
+  repeatersOnly?: boolean;
   ringColor?(node: { sourceId?: string; gateways?: unknown }): string | null;
   onSourceSelect?(source: NodeSourceRef, nodeId: string | undefined): void;
 }

@@ -1,6 +1,6 @@
 {
   "must": [
-    "Password (empty for guest)",
+    "Password",
     "Remember password",
     "Log in with saved password",
     "Forget saved password",

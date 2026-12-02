@@ -105,7 +105,7 @@ describe('Maintenance › Firmware: today\'s requests and safety rails', () => {
     expect(screen.getByRole('button', { name: 'Install from URL' })).toBeDisabled();
     fireEvent.change(screen.getByRole('textbox', { name: /Custom URL/ }), { target: { value: 'https://example.com/fw.bin' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(posted('/api/firmware/channel')).toEqual({ channel: 'custom', customUrl: 'https://example.com/fw.bin' }));
+    await waitFor(() => expect(posted('/api/firmware/channel')).toEqual({ channel: 'custom', customUrl: 'https://example.com/fw.bin', sourceId: SOURCE_IDS.g2 }));
   });
 
   it('Nightly shows today\'s warning', async () => {

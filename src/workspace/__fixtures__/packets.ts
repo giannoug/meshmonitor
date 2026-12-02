@@ -9,6 +9,7 @@ import { SOURCE_IDS as S } from './athens';
 import type { PacketLog, UnifiedPacketDistribution } from '../../types/packet';
 import type { FixtureHandler } from './fixtureApi';
 import type { MqttGateway, MqttGroupedPacket, MqttReception } from '../../components/MQTT/mqttPacketTypes';
+import { PortNum } from '../../server/constants/meshtastic.js';
 
 const MIDNIGHT = new Date().setHours(0, 0, 0, 0);
 const at = (h: number, m: number, s = 0, ms = 0) => MIDNIGHT + ((h * 60 + m) * 60 + s) * 1000 + ms;
@@ -84,9 +85,10 @@ export const unifiedDistribution: UnifiedPacketDistribution = {
     { from_node: MAROUSI[0], from_node_id: hex(MAROUSI[0]), from_node_longName: 'Marousi Mobile', count: 52 },
   ],
   byType: [
-    { portnum: 67, portnum_name: 'TELEMETRY_APP', count: 402 },
-    { portnum: 3, portnum_name: 'POSITION_APP', count: 311 },
-    { portnum: 4, portnum_name: 'NODEINFO_APP', count: 188 },
+    { portnum: PortNum.TELEMETRY_APP, portnum_name: 'TELEMETRY_APP', count: 402 },
+    { portnum: PortNum.POSITION_APP, portnum_name: 'POSITION_APP', count: 311 },
+    { portnum: PortNum.NODEINFO_APP, portnum_name: 'NODEINFO_APP', count: 188 },
+    // eslint-disable-next-line no-restricted-syntax -- #6365 MeshCore payload type 5 (GRP_TXT), not a Meshtastic PortNum
     { portnum: 5, portnum_name: 'GRP_TXT', count: 97, protocol: 'meshcore' },
   ],
 };

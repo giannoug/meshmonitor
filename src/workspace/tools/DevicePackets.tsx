@@ -42,6 +42,7 @@ import PacketSheet from './PacketSheet';
 import mc from '../meshcore/McTools.module.css';
 import StateView from '../patterns/StateView';
 import styles from './Tools.module.css';
+import { PortNum } from '../../server/constants/meshtastic.js';
 
 type Monitor = ReturnType<typeof usePacketMonitor>;
 
@@ -79,12 +80,12 @@ function useColumns(): [PacketColumnId[], (next: string[]) => void] {
 /** Type chips (the board's): shortcuts into today's type (portnum) and encrypted filters. */
 const CHIPS: Array<{ key: string; label: string; portnum?: number; encrypted?: true }> = [
   { key: 'all', label: 'workspace.packets.chip_all' },
-  { key: 'text', label: 'workspace.packets.chip_text', portnum: 1 },
-  { key: 'position', label: 'workspace.packets.chip_position', portnum: 3 },
-  { key: 'telemetry', label: 'workspace.packets.chip_telemetry', portnum: 67 },
-  { key: 'nodeinfo', label: 'workspace.packets.chip_nodeinfo', portnum: 4 },
-  { key: 'routing', label: 'workspace.packets.chip_routing', portnum: 5 },
-  { key: 'traceroute', label: 'workspace.packets.chip_traceroute', portnum: 70 },
+  { key: 'text', label: 'workspace.packets.chip_text', portnum: PortNum.TEXT_MESSAGE_APP },
+  { key: 'position', label: 'workspace.packets.chip_position', portnum: PortNum.POSITION_APP },
+  { key: 'telemetry', label: 'workspace.packets.chip_telemetry', portnum: PortNum.TELEMETRY_APP },
+  { key: 'nodeinfo', label: 'workspace.packets.chip_nodeinfo', portnum: PortNum.NODEINFO_APP },
+  { key: 'routing', label: 'workspace.packets.chip_routing', portnum: PortNum.ROUTING_APP },
+  { key: 'traceroute', label: 'workspace.packets.chip_traceroute', portnum: PortNum.TRACEROUTE_APP },
   { key: 'encrypted', label: 'workspace.packets.chip_encrypted', encrypted: true },
 ];
 

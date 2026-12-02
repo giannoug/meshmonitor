@@ -91,6 +91,7 @@ const LABELS: Record<string, string> = {
   showPacketFlights: 'Live packet traffic',
   showPaths: 'Show Route Segments',
   showPolarGrid: 'Show Polar Grid',
+  showRepeatersOnly: 'Show only repeaters and routers',
   showRfNodes: 'Show RF',
   showRoute: 'Show Traceroute',
   showTracerouteConfirmedLinks: 'Traceroute-Confirmed Links',

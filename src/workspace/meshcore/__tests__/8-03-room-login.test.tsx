@@ -26,7 +26,7 @@ describe('8-03-room-login', () => {
 
   it('the password is a password field, and Login is off while the saved one would be used', async () => {
     renderMeshCore(route);
-    const field = await screen.findByLabelText('Password (empty for guest)');
+    const field = await screen.findByLabelText('Password');
     expect(field).toHaveAttribute('type', 'password');
     const card = field.closest('div')!.parentElement!;
     expect(within(card).getByRole('button', { name: 'Login' })).toBeDisabled();
@@ -36,7 +36,7 @@ describe('8-03-room-login', () => {
 
   it('a login sends one request, and the password never reaches the URL or the page', async () => {
     const { log } = renderMeshCore(route, { meshcore: { login: 'no_reply' } });
-    const field = await screen.findByLabelText('Password (empty for guest)');
+    const field = await screen.findByLabelText('Password');
     fireEvent.change(field, { target: { value: 'hunter2' } });
     fireEvent.click(within(screen.getByRole('heading', { name: 'Log in to read posts' }).parentElement!).getByRole('button', { name: 'Login' }));
     await screen.findByText(/no longer in the room’s access list/);

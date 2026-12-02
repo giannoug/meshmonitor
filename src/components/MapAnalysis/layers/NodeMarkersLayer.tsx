@@ -6,7 +6,7 @@ import { useSettings } from '../../../contexts/SettingsContext';
 import { useMapAnalysisCtx } from '../MapAnalysisContext';
 import { useAnalysisNodes, type NodeRecord } from '../useAnalysisNodes';
 import { createNodeIcon } from '../../../utils/mapIcons';
-import { markerRoleProps } from '../../../utils/nodeTypeCategory';
+import { markerRoleProps, isRepeaterClassNode } from '../../../utils/nodeTypeCategory';
 import { markerAgeOpacity, MIN_MARKER_OPACITY } from '../../../utils/markerAgeOpacity';
 import { isNodeEmphasized, selectionOpacity } from '../../../utils/nodeIdentity';
 import DashboardNodePopup, { type NodeSourceRef } from '../../Dashboard/DashboardNodePopup';
@@ -93,9 +93,9 @@ export default function NodeMarkersLayer() {
   // What the surface adds (analysisSurface): nothing on Classic Map Analysis.
   const surface = useAnalysisSurface();
   // #5578 (Workspace Overview): the marker only; the node keeps its place in every other list.
-  const markerNodes = surface.hidePositionlessAdverts
-    ? filteredNodes.filter(({ node }) => !(node.isMeshCore && isHiddenByPositionlessAdvert(node as Parameters<typeof isHiddenByPositionlessAdvert>[0], true)))
-    : filteredNodes;
+  const markerNodes = filteredNodes.filter(({ node }) =>
+    !(surface.hidePositionlessAdverts && node.isMeshCore && isHiddenByPositionlessAdvert(node as Parameters<typeof isHiddenByPositionlessAdvert>[0], true))
+    && !(surface.repeatersOnly && !(node as { isLocal?: boolean }).isLocal && !isRepeaterClassNode(node as Parameters<typeof isRepeaterClassNode>[0])));
   const onSourceSelect = surface.onSourceSelect ?? handleSourceSelect;
 
   const markers: NodeMarkerDescriptor[] = markerNodes.map(({ node: n, latLng, key: unifiedKey }) => {

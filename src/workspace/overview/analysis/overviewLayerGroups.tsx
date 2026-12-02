@@ -155,6 +155,7 @@ export function useOverviewLayerGroups({ controls, packetFlightsStats, aircraftC
     toggle('spread', t('map.spreadNodes', 'Spread Nodes'), m.spreadNodes, m.setSpreadNodes, {
       title: t('map.spreadNodesHelp', 'Offset low-precision nodes within their accuracy area so same-cell markers do not stack. Turn off to pin every node at exactly the position it reported.'),
     }),
+    toggle('repeaters-only', t('map.repeatersOnlyTitle', 'Show only repeaters and routers'), m.showRepeatersOnly, m.setShowRepeatersOnly),
     // #6125/#6175: Off / By source / By gateway, one 3-state mode; Unified map only, as DashboardMap.
     ...(dashboard.unified
       ? [{

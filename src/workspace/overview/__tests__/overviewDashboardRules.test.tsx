@@ -105,6 +105,15 @@ describe('Overview map keeps the Dashboard map\'s controls (I2)', () => {
     expect(markerShown('KFR')).toBe(true);
   });
 
+  it('Show only repeaters and routers keeps a MeshCore repeater and drops a companion (#5891)', async () => {
+    renderOverview('/overview/map', { fixtures: bundles([meshcore('RPTR', 'a', { advType: 2 }), meshcore('COMP', 'b')]) });
+    await marker('RPTR');
+    await marker('COMP');
+    fireEvent.click(within(await openLayers()).getByRole('switch', { name: 'Show only repeaters and routers' }));
+    await waitFor(() => expect(markerShown('COMP')).toBe(false));
+    expect(markerShown('RPTR')).toBe(true);
+  });
+
   it('Zoom to fit is a map button, off with no positioned node', async () => {
     renderOverview('/overview/map');
     await marker('KFR');

@@ -69,6 +69,7 @@ import { useChannelDatabaseEntries } from './useChannelDatabaseEntries';
 import { useChatRuntime } from './useChatRuntime';
 import { useSearchFocus } from './useSearchFocus';
 import styles from './ChannelThread.module.css';
+import { PortNum } from '../../server/constants/meshtastic.js';
 
 export interface ChannelThreadRouteProps {
   sourceId: string;
@@ -167,7 +168,7 @@ function ChannelThread({ channel, view: page, deviceName }: ChannelThreadProps) 
   const rows = useMemo(() => {
     let list = all;
     if (!isBridge && !showMqttMessages) list = list.filter((m) => !isMqttBridgeMessage(m));
-    if (channel === 0) list = list.filter((m) => m.portnum !== 70);
+    if (channel === 0) list = list.filter((m) => m.portnum !== PortNum.TRACEROUTE_APP);
     return [...list].sort((a, b) => getMessageSortTime(a) - getMessageSortTime(b));
   }, [all, isBridge, showMqttMessages, channel]);
   const responses = useMemo(() => buildResponseIndex(all), [all]);

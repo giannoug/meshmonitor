@@ -49,7 +49,7 @@ export default function RoomLogin({ room, name }: { room: Room; name: string }) 
           {room.posts.length > 0 ? t('meshcore.rooms.not_logged_in_banner') : t('workspace.meshcore.login_sub')}
         </p>
         <label className={styles.label} htmlFor={`${id}-password`}>
-          {t('meshcore.rooms.password_placeholder', 'Password (empty for guest)')}
+          {t('meshcore.rooms.password_placeholder', 'Password')}
         </label>
         <PasswordField
           id={`${id}-password`}

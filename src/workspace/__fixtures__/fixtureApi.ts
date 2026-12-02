@@ -12,6 +12,7 @@ import * as R from './reports';
 import * as M from './messages';
 import * as P from './packets';
 import * as T from './telemetry';
+import { PortNum } from '../../server/constants/meshtastic.js';
 
 export type FixtureHandler = (url: URL, init?: RequestInit) => unknown | Response;
 
@@ -163,9 +164,9 @@ const defaults: Record<string, FixtureHandler> = {
   'GET /api/packets/stats/distribution': () => ({
     enabled: true, total: 64, byDevice: [],
     byType: [
-      { portnum: 3, portnum_name: 'POSITION_APP', count: 28 },
-      { portnum: 67, portnum_name: 'TELEMETRY_APP', count: 22 },
-      { portnum: 1, portnum_name: 'TEXT_MESSAGE_APP', count: 14 },
+      { portnum: PortNum.POSITION_APP, portnum_name: 'POSITION_APP', count: 28 },
+      { portnum: PortNum.TELEMETRY_APP, portnum_name: 'TELEMETRY_APP', count: 22 },
+      { portnum: PortNum.TEXT_MESSAGE_APP, portnum_name: 'TEXT_MESSAGE_APP', count: 14 },
     ],
   }),
   // Analysis on the Overview map (5-01 … 5-06): Station G2's traceroutes, neighbour links, Athens
