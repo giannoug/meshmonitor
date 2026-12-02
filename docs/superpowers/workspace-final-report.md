@@ -2891,3 +2891,51 @@ Final review (opus, d9cf4b1..64da7a1): 0 Critical, 1 Important (KD's mouse path,
   - The 8-15 tables fit in pl and es (KA).
   - Verification for 8a3398c: the touched folders (chat, activity, meshcore: 449 passed), `tsc` client, `lint:ci` (in-repo filter), and the followups, 7-01, 8-15, 8-23 and c-home e2e boards (19 passed). The full Vitest and e2e runs are from 1028d29.
 
+
+## Merge pass
+
+Brought the branch up to date with upstream main for the PR. Merge 6cae591 takes Yeraze/meshmonitor main at 009c222 (204 commits, merge base 21d9d0b) and resolves 44 conflicted files. 0b6d333 fixes what the merge broke in lint and tests, and 87e097d fixes three Workspace bugs the merge introduced. Rulings KH–KT.
+
+### Rulings
+
+- **KH.** Merge, not rebase. A rebase would replay 273 commits over 204 upstream commits and resolve the same Classic files once per commit that touched them; the merge resolves each file once, against both final versions. The PR is expected to be squash-merged, as upstream does, so the merge commit doesn't reach main.
+  - Cost if wrong: a reviewer reading the branch commit by commit sees pre-merge commits that don't build against today's main.
+- **KI.** The branch's migrations move from 233/234 to 255/256 (`migration_255_add_user_preferences`, `migration_256_add_notify_on_reply`), after upstream's 233–254. Both are idempotent (`CREATE TABLE IF NOT EXISTS`, add-column-if-missing), so a database that ran the old 233/234 keys runs 255/256 once more and changes nothing.
+  - Cost if wrong: a test install of the pre-merge branch logs two migrations that do nothing.
+- **KJ.** Where upstream changed Classic code that the branch had extracted, the change went into the extracted hook or helper, and the Classic file keeps consuming it. The merge edited these extracted files, which upstream never touched: `useDeviceConfigState`, `useDeviceConfigSaves`, `useMeshtasticMessageActions`, `useMeshtasticNodeActions`, `useNodeNotesDraft`, `usePositionOverrideForm`, `usePacketMonitor`, `useFirmwareUpdate`, `useSecurityDigest`, `useCoverageReport`, `useSolarMonitoringReport`, `useUnifiedMessagesFeed`, `deviceMapModel`, `dashboardMapLinks`, `infoTabCharts`, `relayCandidateNodes`, `userPermissionModel`, `dmListFilter`, `sourceDispatch`, the automation page, tester and template helpers, and the Workspace `useSourceForm` (Classic's source form). Classic tests pass unedited (Rule X).
+  - Cost if wrong: an upstream behaviour lost in the move shows in both layouts. The Classic suites are the check.
+- **KK.** Workspace pages that no longer compiled follow upstream's new models instead of keeping the old ones: Solar Monitoring uses the Open-Meteo settings (key, grid, refresh, Refresh Now; #6523); MQTT bridge topic rewrites are lists, using upstream's `TopicRewriteList` (#6516); firmware channel saves carry `sourceId` (#4943); room login reads "Password" (#6407). The solar grid widths moved to `utils/solarGrid` (a component file may only export components).
+  - Cost if wrong: none found; each matches Classic.
+- **KL.** NodesTab keeps upstream's inline repeaters-only check rather than reading it from `deviceMapModel`, because its Classic wiring test reads that block from `NodesTab.tsx`. Same reasoning as L284.
+  - Cost if wrong: the check exists twice, in NodesTab and in `deviceMapModel`.
+- **KM.** Repeaters only (#5891) on the Workspace maps, approved by the requester: a switch in the device and Overview Layers drawers. The device map filters through `deviceMapModel`; the Overview through a `repeatersOnly` analysis-surface flag, which Classic Map Analysis never passes. Display only: no packets, no timers.
+  - Cost if wrong: one switch per Layers drawer.
+- **KN.** The categories test skips two upstream per-source settings sections that have no Workspace page yet (`CLASSIC_ONLY`: the anonymous-viewer MQTT consent filter, #5156, and send over MQTT, #4305). Classic's settings page still holds them; they are listed as known open.
+  - Cost if wrong: a third Classic-only section added later must be listed by hand, or the test fails (which is the point).
+- **KO.** The Classic chrome snapshot (`classicChrome.snapshot.test.tsx`, a branch test, 92e1e60) takes upstream's changes: Reticulum Notifications, the room-server icon, the version, the MQTT direction badge, "Include replies" and the reworded "Mark all read". The snapshot records Classic as it is now on main; no Classic test was edited.
+  - Cost if wrong: the snapshot pins a regression upstream shipped. It records upstream's own output.
+- **KP.** Upstream features the Workspace screens don't show yet are listed as known open in the PR body, not built here (requester's decision). Classic has them all, and a Workspace user can switch to Classic for any of them.
+  - Cost if wrong: Workspace users miss those features until a follow-up.
+- **KQ.** No Docker daemon in this environment, so the PostgreSQL and MySQL suites ran against native servers started from `/var/lib/mmtest`: PostgreSQL 16 on 5433 and MySQL 8.0 on 3307, the ports `test-utils.ts` probes. CI uses `mysql:8.4`.
+  - Cost if wrong: a MySQL 8.4-only difference shows up first in CI.
+- **KR.** Upstream added the `meshcore_mqtt_broker` source type (#6197), and the Workspace compared `'meshcore_mqtt'` by hand, so a broker source got the Meshtastic shell. The region feed, its sidebar, header, tabs, tools, the Packets popout and the Overview Dashboard now use `isMeshCoreMqttFedSourceType`, as Classic's `main.tsx` does. The switcher labels it "MeshCore MQTT"; Server › Devices names it "MeshCore MQTT broker" and shows its listener port. The Add device form is unchanged: adding the broker there is known open. Test: `8-15-region-feed` "an embedded MeshCore broker…" (fails without the fix).
+  - Cost if wrong: none found.
+- **KS.** Workspace Users treated the global `channel_database` resource as a channel slot (`startsWith('channel_')`): it got a View on Map checkbox and the channel tooltip. `resourceLabels.ts` and `usePermissionMatrix.ts` now use `isChannelSlot`, as Classic does.
+  - Cost if wrong: none found.
+- **KT.** Picking Companion in Add device reset the heartbeat to 30 s; upstream's default is now 60 s, and the form's initial value already was. The probe stays on the local link, so there is no airtime cost.
+  - Cost if wrong: none found.
+
+### Verification (at 87e097d)
+
+| Check | Result |
+|---|---|
+| `npm run lint:ci`, in-repo filter | No in-repo FAIL. The one line is `design-scratch/render.mjs`, which is git-ignored (Ruling JL). The CSS colour check passes. |
+| `tsc` client / server | Exit 0 / exit 0. |
+| Vitest `--maxWorkers=4`, whole repo, PostgreSQL 16 and MySQL 8.0 running | `success: true` · 46,796 total · 46,796 passed · 0 failed · `numPendingTests` 0 · 0 todo · 3,288 files and 12,562 suites, 0 failed. Nothing skipped, so the PostgreSQL and MySQL suites ran (2,222 tests name a backend). |
+| `npm run build` + `npm run check:bundle-size` | Exit 0 / exit 0. |
+| `npm run test:workspace-e2e` | 398 passed (6.2 min). |
+
+### Still open after this pass
+
+- The upstream features in KP (listed in the PR body under "Known open").
+- The carried items in the PR body (KE, JP, JI, JM, BI).

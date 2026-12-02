@@ -1853,3 +1853,7 @@ Plan: `docs/superpowers/plans/2026-11-24-workspace-own-issues.md`. Commits fa2b4
 ## Follow-ups pass
 
 Plan: `docs/superpowers/plans/2026-11-25-workspace-followups.md`. Commits d9cf4b1..HEAD. Rulings JY–KG, with the verification and what is still open, are in `workspace-final-report.md` under "Follow-ups pass".
+
+## Merge pass
+
+Merge 6cae591 (upstream 009c222), 0b6d333 and 87e097d. Rulings KH–KT, with the verification and what is still open, are in `workspace-final-report.md` under "Merge pass".

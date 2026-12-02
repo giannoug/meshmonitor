@@ -43,13 +43,13 @@ Relates to #6365.
 
 ## Testing
 
-All on the merged tree, locally (CI is off on the fork):
+All at 87e097d (the merged tree), locally (CI is off on the fork):
 
-- [ ] `npm run lint:ci`: no in-repo FAIL (`design-scratch/` is git-excluded).
-- [ ] `tsc` client and server: exit 0.
-- [ ] Full Vitest with PostgreSQL (5433) and MySQL (3307) running: GATE_VITEST.
-- [ ] `npm run build` + `npm run check:bundle-size`: exit 0.
-- [ ] `npm run test:workspace-e2e` (Playwright against every board): GATE_E2E.
+- [x] `npm run lint:ci`: no in-repo FAIL (`design-scratch/` is git-excluded).
+- [x] `tsc` client and server: exit 0.
+- [x] Full Vitest with PostgreSQL 16 (5433) and MySQL 8.0 (3307) running: 46,796 passed, 0 failed, `numPendingTests` 0 (nothing skipped, so both backends ran).
+- [x] `npm run build` + `npm run check:bundle-size`: exit 0.
+- [x] `npm run test:workspace-e2e` (Playwright against every board): 398 passed.
 - [ ] Manual pass with `docs/superpowers/workspace-manual-test.md` on a real node.
 
 To try it:
