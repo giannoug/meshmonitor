@@ -27,6 +27,7 @@ const TYPE_KEYS: Record<string, string> = {
   meshtastic_mqtt: 'meshtastic',
   meshcore: 'meshcore',
   meshcore_mqtt: 'meshcore_mqtt',
+  meshcore_mqtt_broker: 'meshcore_mqtt',
   reticulum: 'reticulum',
   mqtt_broker: 'mqtt_broker',
   mqtt_bridge: 'mqtt_bridge',

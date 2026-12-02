@@ -10,7 +10,8 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, screen } from '@testing-library/react';
-import { regionFeedFixtures, regionFeedNodes, REGION_FEED_ID } from '../../__fixtures__/meshcoreTools';
+import { regionFeedFixtures, regionFeedNodes, regionFeedSource, REGION_FEED_ID } from '../../__fixtures__/meshcoreTools';
+import { athensFixture } from '../../__fixtures__/athens';
 import { expectBoard } from '../../test/boardChecks';
 import { renderMeshCore, requests } from './renderMeshCore';
 
@@ -39,6 +40,16 @@ describe('8-15-mqtt-region-feed', () => {
     expect(screen.queryByRole('textbox', { name: /message/i })).toBeNull();
     expect(log.writes).toHaveLength(0);
     expect(requests('GET', `/api/sources/${REGION_FEED_ID}/meshcore/ingest/overview`)).toBe(1);
+  });
+
+  it('an embedded MeshCore broker (#6197) gets the same receive-only feed, not the Meshtastic shell', async () => {
+    const broker = { ...regionFeedSource, type: 'meshcore_mqtt_broker', config: { listener: { port: 1884 } } };
+    const fixtures = { ...regionFeedFixtures(), 'GET /api/sources': () => [...athensFixture.sources, broker] };
+    const { log } = renderMeshCore(FEED, { fixtures });
+    await screen.findByText('Lycabettus Repeater');
+    expect(screen.getByRole('link', { name: 'Channels' })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /message/i })).toBeNull();
+    expect(log.writes).toHaveLength(0);
   });
 
   it('the Packets tab is the packet monitor, fed by every observer', async () => {

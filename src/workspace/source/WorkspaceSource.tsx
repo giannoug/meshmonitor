@@ -78,6 +78,7 @@ import { isMeshtasticFamily } from '../shell/deviceTabs';
 import { INFO_GROUPS, type InfoGroup } from '../tools/deviceTools';
 import styles from './WorkspaceSource.module.css';
 import StateView from '../patterns/StateView';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 // The same chunks Classic loads (main.tsx); Reticulum's page is the Workspace's own (Task 7.6).
 const PAGES: SourcePages = {
@@ -296,7 +297,7 @@ export default function WorkspaceSource() {
     );
   }
 
-  if (source?.type === 'meshcore_mqtt') {
+  if (isMeshCoreMqttFedSourceType(source?.type)) {
     // The region feed (Task 7.5): its Overview and tabs are native; any other URL shows today's page.
     const feed = !location.hash && splat.match(FEED_PATH);
     if (feed) {

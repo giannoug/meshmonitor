@@ -10,6 +10,7 @@ import { visibleMeshCoreViews, type MeshCoreView } from '../../components/MeshCo
 import type { ResourceType } from '../../types/permission';
 import { useChannelDatabaseEntries } from '../chat/useChannelDatabaseEntries';
 import type { WorkspaceSource } from './useWorkspaceSources';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 /** Tab per tool row, by source type; null: the type has no such tab. Meshtastic `dms` is the Workspace inbox (Task 2.6), `map` the Workspace device map (Task 3.1), `tools` the Tools page (Task 8.5). */
 export const TOOL_TABS: Record<'meshtastic' | 'meshcore' | 'reticulum', Record<string, string | null>> = {
@@ -26,7 +27,7 @@ export function familyOf(type: string): 'meshtastic' | 'meshcore' | 'reticulum' 
 
 /** Sources that Classic serves with App (Meshtastic TCP and the MQTT types): the Workspace chat's scope. */
 export function isMeshtasticFamily(type: string): boolean {
-  return familyOf(type) === 'meshtastic' && type !== 'meshcore_mqtt';
+  return familyOf(type) === 'meshtastic' && !isMeshCoreMqttFedSourceType(type);
 }
 
 /** App's message gate (App.tsx canSearch): messages:read or any channel_N:read on the device. */
@@ -48,7 +49,7 @@ export function statusLabel(t: TFunction, status: WorkspaceSource['status']): st
 
 /** Receive-only: MQTT ingest with no radio of its own, or a MeshCore node set never to transmit. */
 export const isReceiveOnly = (s: WorkspaceSource) =>
-  s.type === 'mqtt_broker' || s.type === 'meshcore_mqtt' || s.radio?.receiveOnly === true;
+  s.type === 'mqtt_broker' || isMeshCoreMqttFedSourceType(s.type) || s.radio?.receiveOnly === true;
 
 /** The Overview's status line: "All devices · 4 of 5 connected", over the enabled devices the viewer can read. */
 export function overviewStatus(t: TFunction, sources: WorkspaceSource[]): string {
@@ -87,7 +88,7 @@ export function useDeviceTab(source: WorkspaceSource | null | undefined): (key: 
     isAuthenticated: authStatus?.authenticated ?? false,
   });
   return (key) => {
-    if (source.type === 'meshcore_mqtt') return key === 'map' ? base : null;
+    if (isMeshCoreMqttFedSourceType(source.type)) return key === 'map' ? base : null;
     if (key === 'automation' && source.type === 'mqtt_bridge') return null;
     if (key === 'config' && family === 'meshtastic' && !hasDeviceConfigurationPage(source.type)) return null;
     if (key === 'channels' && meshtastic) return anySlot || entries.length > 0 ? `${base}/channels` : null;

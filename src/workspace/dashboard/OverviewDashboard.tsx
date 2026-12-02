@@ -54,6 +54,7 @@ import { CHANNEL_UTIL_AMBER, isLowBattery } from './healthTiles';
 import { boardItems, chartKey, useUserBoard, type BoardItem } from './useUserBoard';
 import styles from './Dashboard.module.css';
 import own from './OverviewDashboard.module.css';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 const WIDGET_TITLE: Record<CustomWidget['type'], string> = {
   nodeStatus: 'dashboard.widget.node_status.title',
@@ -72,7 +73,7 @@ const overviewChartKey = (f: FavoriteChart) => `${(f as OverviewChart).sourceId}
 const sourceOf = (item: BoardItem) => (item.kind === 'widget' ? (item.widget as Tagged<CustomWidget>) : (item.favorite as OverviewChart)).sourceId;
 
 /** The device's Dashboard: MeshCore's is today's `telemetry` view; the MeshCore MQTT feed has none. */
-const hasDashboard = (type: string) => type !== 'meshcore_mqtt';
+const hasDashboard = (type: string) => !isMeshCoreMqttFedSourceType(type);
 const dashboardPath = (s: WorkspaceSource) => `/source/${encodeURIComponent(s.id)}/${s.type === 'meshcore' ? 'telemetry' : 'dashboard'}`;
 const dataSourceFor = (type: string): DashboardDataSource =>
   type === 'meshcore' ? meshcoreDashboardSource : type === 'reticulum' ? reticulumDashboardSource : meshtasticDashboardSource;

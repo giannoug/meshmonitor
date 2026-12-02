@@ -195,7 +195,7 @@ export default function ConnectionStep({ form, sources }: { form: SourceForm; so
             const next = v === 'repeater' ? 'repeater' : 'companion';
             f.setFormMcDeviceType(next);
             // New source, field untouched: the Repeater probe stays off until the user sets it (#5563).
-            if (!f.editingSourceId && !f.formHeartbeatTouched) f.setFormHeartbeat(next === 'repeater' ? '0' : '30');
+            if (!f.editingSourceId && !f.formHeartbeatTouched) f.setFormHeartbeat(next === 'repeater' ? '0' : '60');
           }}
         />
         <Advanced label={t('workspace.devices.advanced_meshcore')}>

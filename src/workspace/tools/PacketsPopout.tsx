@@ -31,6 +31,7 @@ import { packetKey } from '../overview/packetRows';
 import styles from './PacketsPopout.module.css';
 import StateView from '../patterns/StateView';
 import ToastHost from '../patterns/ToastHost';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 // Today's MeshCore window, in its own chunk as Classic loads it.
 const PacketMonitorPage = lazy(() => import('../../pages/PacketMonitorPage.tsx'));
@@ -220,7 +221,7 @@ export default function PacketsPopout() {
   if (requested) {
     if (isLoading && !sources) return <StateView kind="loading" page />;
     const type = sources?.find((s) => s.id === requested)?.type;
-    if (type === 'meshcore' || type === 'meshcore_mqtt') {
+    if (type === 'meshcore' || isMeshCoreMqttFedSourceType(type)) {
       return (
         <Suspense fallback={<StateView kind="loading" page />}>
           <PacketMonitorPage />

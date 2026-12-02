@@ -37,6 +37,7 @@ import { visibleMeshCoreViews } from '../../components/MeshCore/meshCoreViewAcce
 import type { WorkspaceSource } from './useWorkspaceSources';
 import { useDeviceTools } from '../tools/deviceTools';
 import styles from './DeviceSidebar.module.css';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 // Its own chunk: today's MeshCore list helpers stay out of the shell.
 const MeshCoreSidebar = lazy(() => import('../meshcore/MeshCoreSidebar.tsx'));
@@ -118,7 +119,7 @@ export default function DeviceSidebar({ mode, source, onNavigate, onSearch }: De
     );
   }
 
-  if (source.type === 'meshcore_mqtt') {
+  if (isMeshCoreMqttFedSourceType(source.type)) {
     return (
       <Frame title={source.name} header={header}>
         <Suspense fallback={null}>

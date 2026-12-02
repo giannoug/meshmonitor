@@ -8,6 +8,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import type { UiIconName } from '../../components/icons';
 import type { ResourceType } from '../../types/permission';
 import { useTranslation } from 'react-i18next';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 export interface DeviceTool {
   key: 'info' | 'packetmonitor' | 'security';
@@ -29,7 +30,7 @@ const TOOLS: Array<{ key: DeviceTool['key']; resource: ResourceType; icon: UiIco
 export function useDeviceTools(sourceId: string, sourceType: string | undefined): DeviceTool[] {
   const { t } = useTranslation();
   const { hasPermission } = useAuth();
-  if (!sourceType || sourceType === 'meshcore' || sourceType === 'meshcore_mqtt' || sourceType === 'reticulum') return [];
+  if (!sourceType || sourceType === 'meshcore' || isMeshCoreMqttFedSourceType(sourceType) || sourceType === 'reticulum') return [];
   const base = `/source/${encodeURIComponent(sourceId)}`;
   return TOOLS.filter((tool) => hasPermission(tool.resource, 'read', { sourceId })).map((tool) => ({
     key: tool.key, to: `${base}/${tool.key}`, icon: tool.icon, label: t(tool.labelKey), lineKey: tool.lineKey, tone: tool.tone,

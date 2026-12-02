@@ -9426,6 +9426,7 @@
   "workspace.devices.type.mqtt_bridge_desc": "Subscribe to an existing broker, such as mqtt.meshtastic.org",
   "workspace.devices.type.meshcore_mqtt": "MeshCore MQTT",
   "workspace.devices.type.meshcore_mqtt_desc": "Listen to a MeshCore observer feed by region",
+  "workspace.devices.type.meshcore_mqtt_broker": "MeshCore MQTT broker",
   "workspace.devices.type.reticulum": "Reticulum",
   "workspace.devices.type.reticulum_desc": "Attach to rnsd on this server or a peer over TCP",
   "workspace.connection.title": "Connection",

@@ -29,6 +29,7 @@ import { ShellDevicesContext, useShellDevices } from './shellDevices';
 import TabBar, { type PhoneTab } from './TabBar';
 import type { WorkspaceSource } from './useWorkspaceSources';
 import styles from './PhoneShell.module.css';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 const HEADER = 64;
 const TAB_BAR = 64;
@@ -86,7 +87,7 @@ export default function PhoneShell({ sources, openId, home, mode, children }: Ph
   // Every Reticulum view draws its own: Home its device header, the rest their bar with Back (9-09 … 9-16, Task 7.6).
   const reticulumOwn = source?.type === 'reticulum';
   // A region feed draws its own device header and tiles (8-23, Task 7.5).
-  const feedOwn = source?.type === 'meshcore_mqtt' && !hash && /^\/source\/[^/]+(\/(nodes|channels|packets|notifications))?\/?$/.test(pathname);
+  const feedOwn = isMeshCoreMqttFedSourceType(source?.type) && !hash && /^\/source\/[^/]+(\/(nodes|channels|packets|notifications))?\/?$/.test(pathname);
   const ownHeader =
     meshcoreOwn ||
     reticulumOwn ||

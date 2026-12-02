@@ -6,7 +6,7 @@
  */
 import type { TFunction } from 'i18next';
 import type { ResourceType } from '../../../types/permission';
-import { CHANNEL_TOOLTIP, NODES_TOOLTIP, PERMISSION_TOOLTIPS } from '../../../components/users/userPermissionModel';
+import { CHANNEL_TOOLTIP, NODES_TOOLTIP, PERMISSION_TOOLTIPS, isChannelSlot } from '../../../components/users/userPermissionModel';
 
 const TODAY: Partial<Record<ResourceType, string>> = {
   settings: 'nav.settings',
@@ -29,4 +29,4 @@ export function resourceLabel(t: TFunction, resource: ResourceType): string {
 }
 
 export const resourceTooltip = (resource: ResourceType): string =>
-  resource.startsWith('channel_') ? CHANNEL_TOOLTIP : resource === 'nodes' ? NODES_TOOLTIP : PERMISSION_TOOLTIPS[resource] ?? '';
+  isChannelSlot(resource) ? CHANNEL_TOOLTIP : resource === 'nodes' ? NODES_TOOLTIP : PERMISSION_TOOLTIPS[resource] ?? '';

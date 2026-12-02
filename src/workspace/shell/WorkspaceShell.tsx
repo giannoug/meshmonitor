@@ -57,12 +57,13 @@ import { useIsNarrowDesktop, useIsPhone } from './useIsPhone';
 import { ShellDevicesContext } from './shellDevices';
 import { useWorkspaceSources } from './useWorkspaceSources';
 import styles from './WorkspaceShell.module.css';
+import { isMeshCoreMqttFedSourceType } from '../../utils/meshcoreSourceTypes';
 
 const RAIL = 72;
 const SIDEBAR = 270;
 
 function modeOf(pathname: string, sourceType: string | undefined): SidebarMode {
-  if (matchPath('/source/:id/settings/*', pathname) && !['meshcore', 'reticulum', 'meshcore_mqtt'].includes(sourceType ?? '')) {
+  if (matchPath('/source/:id/settings/*', pathname) && !['meshcore', 'reticulum'].includes(sourceType ?? '') && !isMeshCoreMqttFedSourceType(sourceType)) {
     return 'settings';
   }
   // A MeshCore device's settings, its remote targets' too (Tasks 7.3, 7.4), and a Reticulum device's (Task 7.6).

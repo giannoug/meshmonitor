@@ -17,6 +17,7 @@ import { isSourceyResource } from '../../../types/permission';
 import { isAnyMeshCoreSourceType } from '../../../utils/nodeTypeCategory';
 import {
   channelIndex,
+  isChannelSlot,
   permissionsUrl,
   putChannelDbPermissions,
   putUserPermissions,
@@ -42,7 +43,7 @@ export const withLevel = (p: Grant | undefined, level: Level): Grant => ({ ...p,
 
 /** Today's View on Map checkbox: every channel row, and Nodes on a MeshCore device (#4559, #5094). */
 export const hasViewOnMap = (resource: ResourceType, source: PermissionSource) =>
-  resource.startsWith('channel_') || (resource === 'nodes' && isAnyMeshCoreSourceType(source.type));
+  isChannelSlot(resource) || (resource === 'nodes' && isAnyMeshCoreSourceType(source.type));
 
 export interface DeviceGrants {
   /** The device's per-source grants (the global ones live in `globals`). */

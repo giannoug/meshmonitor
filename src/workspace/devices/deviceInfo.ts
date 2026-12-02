@@ -65,6 +65,7 @@ export function endpointOf(type: string, config: Record<string, unknown> | undef
     case 'meshcore_mqtt':
       return [hostOf(c.brokerUrl), c.region].filter(Boolean).join(' · ');
     case 'mqtt_broker':
+    case 'meshcore_mqtt_broker':
       return c.listener?.port != null ? portLabel(String(c.listener.port)) : '';
     case 'mqtt_bridge':
       return hostOf(c.upstream?.url);
