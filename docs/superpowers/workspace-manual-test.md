@@ -122,6 +122,7 @@ Needs a user allowed to delete messages (admin is).
 - [ ] Overview › Messages: every device's messages in one list, with a source column/filter. Export opens the export page; the file holds what's shown.
 - [ ] Overview › Packets: packets from every device. Filters narrow the list. "Pop out" opens the packet window without the shell.
 - [ ] Overview › Map: all devices' nodes on one map. The layers drawer toggles layers. Analysis opens on the same map.
+- [ ] Layers › "Show only repeaters and routers" (new with the merge, on both the Overview and the device map): only repeater-class nodes stay, plus your own node. Turn it off again: everything comes back.
 - [ ] Overview › Telemetry, Dashboard and Reports open and draw.
 
 ### Map (device) and node page
@@ -178,6 +179,8 @@ Open devtools, device mode, 390 × 844, and reload.
 - [ ] Nothing scrolls sideways at 390 px, apart from wide tables that scroll inside their panel.
 
 ## 5. Known open (don't report these)
+
+**Upstream features that arrived with the December merge and have no Workspace screen yet** (Classic has them; full list under "Known open" in `workspace-pr-body.md`): send over MQTT with no radio, Overview › Messages composer, Script Secrets, the Walkabout / Direct RF / Firmware Status reports, Coverage imports, Reticulum Notifications, MeshCore remote OTA and the room guest hint, battery chemistry, the transparent-mode row, bootloader version, digest preview, anonymous-viewer settings, and the MeshCore MQTT broker type in Add device.
 
 From `workspace-final-report.md` ("Still open" lists and rulings):
 - **DM mark-read can post twice when a DM opens** (KE): the first-unread latch doesn't wait for the poll.
