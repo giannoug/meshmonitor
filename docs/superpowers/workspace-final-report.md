@@ -3223,6 +3223,17 @@ Part 1 of `workspace-next.md`, after #6683 merged. Plan: [plans/2026-12-08-works
 - **NA.** K4 (DR; JQ reopened by the owner): the settings list marks each category with queued radio edits, and a group row whose queued child is not listed under it, with a dot in the save bar's warning tone ("Unsaved changes" for screen readers, so the row's link name gains those words). The desktop sidebar is drawn by the shell outside the frame that owns the queue, so the frame publishes its queued category ids to a module store (`dirtyCategoriesStore.ts`, shaped like `remoteTargetStore.ts`) and clears them on unmount. With a remote node configured, nothing is published: its list shows no dots for this radio's queue. Categories with their own save (MQTT, In MeshMonitor) get no dot. Test `k4-change-dots` (eb80ba9).
   - Cost if wrong: a dot that lags or is missing; no control lost.
 
+### Verification
+
+At eb80ba9 after `npm ci`. PostgreSQL and MySQL were not running; this pass has no schema or query change.
+
+| Check | Result |
+|---|---|
+| `npm run lint:ci`, in-repo filter (also excluding `design-scratch`) | No FAIL. |
+| `tsc` client (`npm run typecheck`) / server (`tsconfig.server.json`) | Exit 0 / exit 0. |
+| Vitest `--maxWorkers=4`, whole repo | 47,925 total · 45,801 passed · 0 failed · `numPendingTests` 2,124 (1,069 PostgreSQL, 1,055 MySQL, skipped without their containers) · 3,375 files. |
+| Final review (opus, whole branch 457166d..eb80ba9) | Ready; 0 Critical, 0 Important, 4 minors (below; one was these docs). |
+
 ### Deferred minors (final review)
 
 - K1 still posts twice on the "load older" path (in MW).
