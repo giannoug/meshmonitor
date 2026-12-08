@@ -458,7 +458,7 @@ export default function LxmfThread({ peer }: { peer: string }) {
       {composer}
       {isPhone && destination && (
         <Sheet open={info} onClose={() => setInfo(false)} title={name}>
-          <DestinationPanel destination={destination} embedded />
+          <DestinationPanel destination={destination} embedded noBlock />
         </Sheet>
       )}
     </div>

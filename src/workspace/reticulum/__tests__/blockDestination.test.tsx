@@ -89,6 +89,15 @@ describe('block a Reticulum destination', () => {
     expect(screen.queryByRole('button', { name: 'Block Psychiko NomadNet' })).toBeNull();
   });
 
+  it("in a conversation on the phone, the destination's details leave Block to the header", async () => {
+    renderReticulum(KIFISIA, { fixtures, phone: true });
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Destination' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Kifisia Sideband' });
+    expect(within(sheet).getByRole('button', { name: /Copy/ })).toBeInTheDocument();
+    expect(within(sheet).queryByRole('button', { name: 'Block Kifisia Sideband' })).toBeNull();
+  });
+
   it("the device's settings list the blocked destinations with Unblock", async () => {
     blocked = [{ destinationHash: RNS.marousi, blockedAt: Date.now() - 60_000, note: null }];
     renderReticulum(`${RNS_URL}/settings/blocked`, { fixtures });

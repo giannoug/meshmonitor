@@ -28,9 +28,11 @@ export interface DestinationPanelProps {
   onClose?(): void;
   /** In a sheet that draws its own title and Close. */
   embedded?: boolean;
+  /** In a conversation, whose header already has Block (and leaves the thread after it). */
+  noBlock?: boolean;
 }
 
-export default function DestinationPanel({ destination: d, name: nameProp, onClose, embedded }: DestinationPanelProps) {
+export default function DestinationPanel({ destination: d, name: nameProp, onClose, embedded, noBlock }: DestinationPanelProps) {
   const { t } = useTranslation();
   const { hasPermission, authStatus } = useAuth();
   const { timeFormat, dateFormat } = useSettings();
@@ -44,7 +46,7 @@ export default function DestinationPanel({ destination: d, name: nameProp, onClo
   // Today's block (#6743): an LXMF delivery destination, or one already blocked; a signed-in sender only.
   const [blocking, setBlocking] = useState(false);
   const isBlocked = rns.blockedDestinations.some((b) => b.destinationHash === d.destinationHash);
-  const canBlock = hasPermission('messages', 'write', { sourceId }) && authStatus?.authenticated === true && (isBlocked || isLxmfDeliveryDestination(d));
+  const canBlock = !noBlock && hasPermission('messages', 'write', { sourceId }) && authStatus?.authenticated === true && (isBlocked || isLxmfDeliveryDestination(d));
   const app = [d.appName, d.aspects].filter(Boolean).join('.');
 
   const copy = async () => {
