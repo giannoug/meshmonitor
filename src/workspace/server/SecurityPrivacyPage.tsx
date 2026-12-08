@@ -42,7 +42,7 @@ import SettingText from '../settings/kit/SettingText';
 import { SettingsCategoryContext, useReadOnly } from '../settings/kit/useFieldRegistry';
 import { AutoNumber, AutoSelect, AutoToggle, CommitOnBlur, SavedLine } from '../settings/categories/autosave';
 import { Warn } from '../settings/categories/RowParts';
-import { useAutosaveSetting } from '../settings/useAutosaveSetting';
+import { useAutosaveSetting, useServerSettings } from '../settings/useAutosaveSetting';
 import { useIsPhone } from '../shell/useIsPhone';
 import ServerFrame from './ServerFrame';
 import { useServerAccess } from './serverEntries';
@@ -182,6 +182,8 @@ const to01 = (v: boolean) => (v ? '1' : '0');
 function PublicInstanceRows() {
   const { t } = useTranslation();
   const k = PUBLIC_INSTANCE_SETTING_KEYS;
+  // Today's warning: the CoT/TAK feed is not redacted.
+  const cotOn = isOn(useServerSettings().data?.cotFeedEnabled);
   const subs: Array<[string, string]> = [
     [k.hideLongNames, t('settings.public_instance_hide_long_names', 'Hide long names (short name and node ID stay)')],
     [k.hidePublicKeys, t('settings.public_instance_hide_public_keys', 'Hide public keys')],
@@ -196,11 +198,14 @@ function PublicInstanceRows() {
       help={t('settings.public_instance_description')}
       parse={isOn}
       serialize={to01}
-      render={(on) =>
-        subs.map(([key, label]) => (
-          <AutoToggle key={key} k={key} id={`security.${key}`} label={label} parse={notOff} serialize={to01} disabled={!on} />
-        ))
-      }
+      render={(on) => (
+        <>
+          {subs.map(([key, label]) => (
+            <AutoToggle key={key} k={key} id={`security.${key}`} label={label} parse={notOff} serialize={to01} disabled={!on} />
+          ))}
+          {on && cotOn && <Warn>{t('settings.public_instance_cot_warning')}</Warn>}
+        </>
+      )}
     />
   );
 }

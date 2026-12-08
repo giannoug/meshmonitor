@@ -6,10 +6,11 @@
  * public cell (viewerPrecisionBits) and never treats an override as exact. The
  * device map does the same; a signed-in viewer keeps the stored precision.
  */
+import { useEffect } from 'react';
 import { describe, it, expect } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { ToastProvider } from '../../../components/ToastContainer';
-import { MapProvider } from '../../../contexts/MapContext';
+import { MapProvider, useMapContext } from '../../../contexts/MapContext';
 import type { DeviceInfo } from '../../../types/device';
 import { athensFixture, SOURCE_IDS } from '../../__fixtures__/athens';
 import ChatProviders from '../../chat/ChatProviders';
@@ -28,8 +29,15 @@ const at = (nodeNum: number, latitude: number, longitude: number): DeviceInfo =>
 const nodes = [at(0xb0000001, 38.0742, 23.8113), at(0xb0000002, 38.0743, 23.8114)];
 
 function Probe() {
-  const { nodePositions } = useDeviceMap({ processedNodes: nodes, onLinkClick: () => {} });
-  return <output data-testid="positions">{JSON.stringify(nodes.map((n) => nodePositions.get(n.nodeNum)))}</output>;
+  const { setShowAccuracyRegions } = useMapContext();
+  useEffect(() => setShowAccuracyRegions(true), [setShowAccuracyRegions]);
+  const { nodePositions, accuracyRegions } = useDeviceMap({ processedNodes: nodes, onLinkClick: () => {} });
+  return (
+    <>
+      <output data-testid="positions">{JSON.stringify(nodes.map((n) => nodePositions.get(n.nodeNum)))}</output>
+      <output data-testid="regions">{accuracyRegions.length}</output>
+    </>
+  );
 }
 
 const read = { read: true, write: false };
@@ -65,5 +73,16 @@ describe('map spread for signed-out viewers', () => {
   it('signed-in viewer: unknown precision is not spread', async () => {
     render(false);
     expect(await positions()).toEqual(raw);
+  });
+
+  it('signed-out viewer: nodes with unknown precision get the public accuracy cell, like Classic', async () => {
+    render(true);
+    await waitFor(() => expect(screen.getByTestId('regions')).toHaveTextContent('2'));
+  });
+
+  it('signed-in viewer: unknown precision draws no accuracy cell', async () => {
+    render(false);
+    await positions();
+    expect(screen.getByTestId('regions')).toHaveTextContent('0');
   });
 });

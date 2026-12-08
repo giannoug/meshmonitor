@@ -115,6 +115,7 @@ export function useDeviceMap({ processedNodes, agedOutAircraftNodes, tracerouteN
     aircraftDisplayMode: map.aircraftDisplayMode,
     showRepeatersOnly: map.showRepeatersOnly,
     currentNodeId,
+    publicViewActive: publicView.active,
   };
   const passesMapFilters = (node: DeviceInfo): boolean => passesDeviceMapFilters(node, mapNodeFilter);
   const visibleMapNodes = nodesWithPosition.filter(passesMapFilters);

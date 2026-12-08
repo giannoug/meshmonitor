@@ -8,6 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { SERVER_SETTINGS } from '../../__fixtures__/server';
 import { grants, renderServer } from './serverHarness';
 
 const PATH = '/server/security';
@@ -35,5 +36,17 @@ describe('public-instance switches on Security & privacy', () => {
     renderServer(PATH, { permissions: grants({ write: true }) });
     expect(await screen.findByRole('switch', { name: 'Public-instance mode' }, { timeout: 10_000 })).toBeDisabled();
     for (const name of SUBS) expect(sw(name), name).toBeDisabled();
+  });
+
+  it('warns, as Classic does, when public mode is on while the CoT/TAK feed is on', async () => {
+    renderServer(PATH, { settings: { ...SERVER_SETTINGS, publicInstanceModeEnabled: '1', cotFeedEnabled: 'true' } });
+    await screen.findByRole('switch', { name: 'Public-instance mode' }, { timeout: 10_000 });
+    expect(screen.getByText(/The CoT\/TAK feed is on\. It is not redacted/)).toBeInTheDocument();
+  });
+
+  it('no CoT warning while public mode is off', async () => {
+    renderServer(PATH, { settings: { ...SERVER_SETTINGS, cotFeedEnabled: 'true' } });
+    await screen.findByRole('switch', { name: 'Public-instance mode' }, { timeout: 10_000 });
+    expect(screen.queryByText(/The CoT\/TAK feed is on/)).toBeNull();
   });
 });
