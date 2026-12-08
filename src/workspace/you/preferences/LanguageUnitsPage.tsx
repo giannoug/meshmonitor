@@ -27,6 +27,7 @@ import { useShellMapPreferences, type ShellMapPreferences } from '../../shell/sh
 import SettingToggle from '../../settings/kit/SettingToggle';
 import apiService from '../../../services/api';
 import { useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '../../../contexts/AuthContext';
 import PrefsFrame from './PrefsFrame';
 import { notOff01, text } from './prefValues';
 import styles from './Preferences.module.css';
@@ -58,9 +59,7 @@ export default function LanguageUnitsPage() {
               onSaved={s.setLinkPreviewsEnabled}
             />
           </SettingGroup>
-          <SettingGroup title={t('settings.unread_indicator')}>
-            <IncludeRepliesRow />
-          </SettingGroup>
+          <IncludeRepliesGroup />
         </div>
       </div>
     </PrefsFrame>
@@ -221,6 +220,19 @@ function SortingRows() {
         parse={text(s.preferredDashboardSortOption)}
         onSaved={(v) => s.setPreferredDashboardSortOption(v as DashboardSortOption)}
       />
+    </SettingGroup>
+  );
+}
+
+/** As Classic's sidebar: only for a signed-in viewer with the unread indicator on (the preference route needs sign-in). */
+function IncludeRepliesGroup() {
+  const { t } = useTranslation();
+  const { authStatus } = useAuth();
+  const { data } = useShellMapPreferences();
+  if (authStatus?.authenticated !== true || data?.unreadIndicatorEnabled === false) return null;
+  return (
+    <SettingGroup title={t('settings.unread_indicator')}>
+      <IncludeRepliesRow />
     </SettingGroup>
   );
 }
