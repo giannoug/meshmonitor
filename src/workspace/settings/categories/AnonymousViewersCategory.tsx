@@ -2,9 +2,9 @@
  * In MeshMonitor › Anonymous viewers: today's per-source switch
  * (AnonMqttConsentSection) that hides, from signed-out viewers, nodes that
  * reached this source over MQTT with "OK to MQTT" off and were never heard
- * here over RF. Writes `anonHideMqttNoConsent?sourceId=` as you go. It takes
- * effect while public-instance mode is on (Server › Security & privacy).
- * Nothing here sends on the mesh.
+ * here over RF. Writes `anonHideMqttNoConsent?sourceId=` as you go. The
+ * server applies it to every signed-out viewer, whether or not public-instance
+ * mode is on. Nothing here sends on the mesh.
  */
 import { useTranslation } from 'react-i18next';
 import { ANON_HIDE_MQTT_NO_CONSENT_SETTING, isAnonHideFlagOn } from '../../../utils/mqttConsentFilter';
