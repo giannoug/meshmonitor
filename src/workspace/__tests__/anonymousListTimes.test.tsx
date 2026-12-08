@@ -50,8 +50,8 @@ describe('coarse times for signed-out viewers in the Workspace lists', () => {
     expect(row).toHaveTextContent('within the last hour');
   });
 
-  it('a signed-in viewer still sees minutes in the nodes table', async () => {
-    renderChat(`${g2}/nodes`);
+  it('a signed-in viewer still sees minutes in the nodes table on a public instance', async () => {
+    renderChat(`${g2}/nodes`, { publicInstance: {} });
     expect(await roverRow()).toHaveTextContent('10 minutes ago');
   });
 

@@ -33,8 +33,8 @@ describe('coarse times for signed-out viewers on the node page and map peek', ()
     expect(screen.queryByText(/10 minutes ago/)).toBeNull();
   });
 
-  it('a signed-in viewer still sees minutes', async () => {
-    renderChat(rover);
+  it('a signed-in viewer still sees minutes on a public instance', async () => {
+    renderChat(rover, { publicInstance: {} });
     expect(await header()).toHaveTextContent('heard 10 minutes ago');
   });
 

@@ -39,8 +39,8 @@ describe('packet export for signed-out viewers', () => {
     expect(screen.queryByRole('menuitem', { name: meshtasticExport })).toBeNull();
   });
 
-  it('a signed-in viewer has Export', async () => {
-    renderTools(`${G2}/packetmonitor`);
+  it('a signed-in viewer has Export on a public instance', async () => {
+    renderTools(`${G2}/packetmonitor`, { publicInstance: {} });
     await screen.findAllByText('Nikos T-Echo', {}, { timeout: 8000 });
     expect(screen.getByRole('button', { name: meshtasticExport })).toBeInTheDocument();
   });
@@ -51,8 +51,8 @@ describe('packet export for signed-out viewers', () => {
     expect(screen.queryByRole('button', { name: 'Export' })).toBeNull();
   });
 
-  it('a signed-in viewer has Export on the MeshCore packets page', async () => {
-    renderMeshCore(`${HELTEC}/packets`);
+  it('a signed-in viewer has Export on the MeshCore packets page on a public instance', async () => {
+    renderMeshCore(`${HELTEC}/packets`, { publicInstance: {} });
     await screen.findByRole('button', { name: 'Refresh' });
     expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
   });

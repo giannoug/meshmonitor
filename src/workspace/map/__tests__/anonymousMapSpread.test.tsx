@@ -52,10 +52,10 @@ function render(anonymous: boolean) {
     </ToastProvider>,
     {
       route: `/source/${g2.id}/map`,
+      publicInstance: {},
       ...(anonymous && {
         anonymous: true,
         permissions: { bySource: { [g2.id]: { nodes: read, channel_0: { ...read, viewOnMap: true } } } },
-        publicInstance: {},
       }),
     },
   );
@@ -70,7 +70,7 @@ describe('map spread for signed-out viewers', () => {
     expect(await positions()).not.toEqual(raw);
   });
 
-  it('signed-in viewer: unknown precision is not spread', async () => {
+  it('signed-in viewer on a public instance: unknown precision is not spread', async () => {
     render(false);
     expect(await positions()).toEqual(raw);
   });
@@ -80,7 +80,7 @@ describe('map spread for signed-out viewers', () => {
     await waitFor(() => expect(screen.getByTestId('regions')).toHaveTextContent('2'));
   });
 
-  it('signed-in viewer: unknown precision draws no accuracy cell', async () => {
+  it('signed-in viewer on a public instance: unknown precision draws no accuracy cell', async () => {
     render(false);
     await positions();
     expect(screen.getByTestId('regions')).toHaveTextContent('0');

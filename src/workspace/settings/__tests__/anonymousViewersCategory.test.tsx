@@ -11,6 +11,7 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { SOURCE_IDS } from '../../__fixtures__/athens';
+import { isMqttConsentFilterSourceType } from '../../../utils/mqttConsentFilter';
 import { visibleCategories, type GateCtx } from '../categories';
 import { mqtt, renderSettings } from './renderSettings';
 import { meshmonitorFixtures } from './meshmonitorFixtures';
@@ -46,14 +47,20 @@ describe('Anonymous viewers settings', () => {
   });
 
   it('is offered on a radio, broker or bridge to a settings writer of that source, and not without settings write', () => {
-    for (const sourceType of ['meshtastic_tcp', 'mqtt_broker', 'mqtt_bridge']) expect(offered(ctx({ sourceType })), sourceType).toBe(true);
+    for (const sourceType of ['meshtastic_tcp', 'mqtt_broker', 'mqtt_bridge']) {
+      expect(isMqttConsentFilterSourceType(sourceType), sourceType).toBe(true);
+      expect(offered(ctx({ sourceType })), sourceType).toBe(true);
+    }
     expect(offered(ctx({ hasPermission: (r, a) => !(r === 'settings' && a === 'write') }))).toBe(false);
     const asked: unknown[] = [];
     offered(ctx({ hasPermission: (r, a, o) => { asked.push([r, a, o]); return true; } }));
     expect(asked).toContainEqual(['settings', 'write', { sourceId: 's1' }]);
   });
 
-  it('is not offered for MeshCore or Reticulum sources', () => {
-    for (const sourceType of ['meshcore', 'reticulum']) expect(offered(ctx({ sourceType })), sourceType).toBe(false);
+  it('is not offered for MeshCore, MeshCore-over-MQTT or Reticulum sources, which Classic leaves out too', () => {
+    for (const sourceType of ['meshcore', 'meshcore_mqtt', 'meshcore_mqtt_broker', 'reticulum']) {
+      expect(isMqttConsentFilterSourceType(sourceType), sourceType).toBe(false);
+      expect(offered(ctx({ sourceType })), sourceType).toBe(false);
+    }
   });
 });

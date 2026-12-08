@@ -35,7 +35,6 @@ import type { ConfigSaveSection } from '../../hooks/deviceConfig/useDeviceConfig
 import type { DeviceConfigState } from '../../hooks/deviceConfig/useDeviceConfigState';
 import { configurationNavItems, settingsNavItems } from '../../components/search/configSections';
 import { isCoverageMqttSourceType } from '../../utils/coverage';
-import { isMqttConsentFilterSourceType } from '../../utils/mqttConsentFilter';
 
 /** The device types the settings frame serves (Classic serves them with App), MeshCore (Tasks 7.3, 7.4) and Reticulum (Task 7.6). */
 export type SourceType = 'meshtastic_tcp' | 'mqtt_broker' | 'mqtt_bridge' | 'meshcore' | 'reticulum';
@@ -309,9 +308,9 @@ export const CATEGORIES: CategoryDef[] = [
     gate: (c) =>
       canReadSettings(c) && isCoverageMqttSourceType(c.sourceType) && c.hasPermission('settings', 'write', { sourceId: c.sourceId }),
   }),
+  // Classic's MQTT-consent source types are exactly this list's (Meshtastic radio, broker, bridge).
   meshmonitor('anonymous-viewers', 'settings.anon_mqtt_consent.title', lazy(() => import('./categories/AnonymousViewersCategory.tsx')), {
-    gate: (c) =>
-      canReadSettings(c) && isMqttConsentFilterSourceType(c.sourceType) && c.hasPermission('settings', 'write', { sourceId: c.sourceId }),
+    gate: (c) => canReadSettings(c) && c.hasPermission('settings', 'write', { sourceId: c.sourceId }),
   }),
   ...MESHCORE_CATEGORIES,
   ...RETICULUM_CATEGORIES,
