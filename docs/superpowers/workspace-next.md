@@ -25,6 +25,33 @@ The opt-in Workspace layout merged upstream as #6683 (9190756) on 2026-12-07. Th
   - add `--mysql-native-password=ON` to the MySQL one, then `ALTER USER 'test'@'%' IDENTIFIED WITH mysql_native_password BY 'test'` (and the same for `root`), or every MySQL suite skips (second upstream merge pass).
 - Workspace tests now get an 8 s async wait from the shared setup (Yeraze's 2e16568), after chat board tests timed out on CI while a lazy route loaded (ruling MU). A test that waits on a lazy page needs nothing extra.
 
+## Names used here
+
+- **K1–K6**: Part 1, the known small issues. **F1–F18**: Part 2 features that send nothing on the mesh. **S1–S6**: Part 2 features that transmit, so each needs the mesh-impact note and the owner's decision first.
+- Two-letter codes (KE, JP, JI, LE, MV…) are **rulings**, not items: KE is the ruling that recorded the double mark-read; K1 is the work item that fixes it.
+
+How the #6683 PR body's lists map to the codes:
+
+| PR body bullet | Code |
+|---|---|
+| *Known small issues:* DM mark-read posted twice | K1 (ruling KE) |
+| Browser Back out of settings drops queued edits | K2 (JP) |
+| Enter in the MeshCore ACL manager does nothing | K3 (JI, JN) |
+| No unsaved-change dots in the settings sidebar | K4 (DR, JQ) |
+| Translation coverage skips `workspace.*` | K5 (BI, JO) |
+| *(elsewhere in the PR body)* Room Sync switch off after a room login | K6 (LE) |
+| *Follow-ups:* Auto-pathfinding warning and estimate (#6762) | none: obsolete (see below) |
+| Send over MQTT with no radio (#4305) | S1 |
+| Composer in Overview › Messages | S2 |
+| Script Secrets (#6477) · Open-Meteo calls-per-grid table | F1 · F2 |
+| Reports: Walkabout, Direct RF Contacts, Firmware Status · Coverage: imports and walkabout view | F3 · F4 |
+| Reticulum: Notifications · LXMF DM mute · type filter (#6709) | F5 · F6 · F7 |
+| Reticulum: start a conversation (#6710) · remove/delete (#6741) · block (#6743) | S6 · F8 · F9 |
+| MeshCore: remote OTA · MQTT broker in Add device · + menu share contact (#6370) | S3 · F10 · S4 |
+| Node page: battery · Direct RF · coarse public times · LoRa transparent-mode row | F11 · F12 · F13 · F14 |
+| Security digest preview · telemetry widget picker · "Include replies" · anonymous per-source settings (#5156) | F15 · S5 · F16 · F17 |
+| Mark all as Read scrolling the open chat | F18 |
+
 ## Done or obsolete since the PR body
 
 - **Auto-pathfinding's mesh-impact warning and per-hour estimate (#6762).** Obsolete: upstream removed Auto-Pathfinding (#6766). The Workspace has the Automatic Flood Budget page in its place (`src/workspace/meshcore/automations/builtins.ts`, id `flood-budget`), and Auto Traceroute asks the mesh-impact confirm before turning on (`confirmEnable` in `src/workspace/automations/builtins.ts`). Rulings MP and MQ.
