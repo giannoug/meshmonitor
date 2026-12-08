@@ -161,6 +161,7 @@ function PrivacyGroup() {
         serialize={(v) => (v ? '1' : '0')}
         onSaved={s.setNoIndexEnabled}
       />
+      <h3 className={styles.subTitle}>{t('settings.anon_mqtt_consent.title', 'Anonymous viewers')}</h3>
       <PublicInstanceRows />
       <h3 className={styles.subTitle}>{t('settings.privacy_disclosures', 'Disclosure links')}</h3>
       <p className={styles.cardPara}>

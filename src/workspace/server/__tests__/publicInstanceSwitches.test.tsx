@@ -49,4 +49,12 @@ describe('public-instance switches on Security & privacy', () => {
     await screen.findByRole('switch', { name: 'Public-instance mode' }, { timeout: 10_000 });
     expect(screen.queryByText(/The CoT\/TAK feed is on/)).toBeNull();
   });
+
+  it('the switches sit under their own "Anonymous viewers" heading, apart from noindex', async () => {
+    renderServer(PATH);
+    const main = await screen.findByRole('switch', { name: 'Public-instance mode' }, { timeout: 10_000 });
+    const heading = screen.getByRole('heading', { name: 'Anonymous viewers' });
+    expect(heading.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(heading.compareDocumentPosition(sw('Discourage search engine & LLM indexing')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  });
 });
