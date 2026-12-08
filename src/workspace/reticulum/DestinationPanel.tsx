@@ -10,7 +10,7 @@
  */
 import { useState } from 'react';
 import { isLxmfDeliveryDestination } from '../../components/Reticulum/reticulumDestinationTypes';
-import BlockSheet from './BlockSheet';
+import BlockSheet, { blockThenDelete } from './BlockSheet';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSettings } from '../../contexts/SettingsContext';
@@ -135,7 +135,7 @@ export default function DestinationPanel({ destination: d, name: nameProp, onClo
             peerName={name}
             onCancel={() => setBlocking(false)}
             onConfirm={async ({ deleteHistory }) => {
-              if (!(await rns.blockDestination(d.destinationHash, { deleteHistory }))) throw new Error();
+              await blockThenDelete(rns, d.destinationHash, deleteHistory, t);
               setBlocking(false);
             }}
           />

@@ -50,7 +50,7 @@ import OfflineBanner from '../devices/OfflineBanner';
 import Sheet from '../patterns/Sheet';
 import ConfirmSheet from '../patterns/ConfirmSheet';
 import RowMenu from '../patterns/RowMenu';
-import BlockSheet from './BlockSheet';
+import BlockSheet, { blockThenDelete } from './BlockSheet';
 import DestinationPanel from './DestinationPanel';
 import { peerMark, peerTone, peerName, routeLine, shortHash, useRnsRuntime } from './runtime';
 import threadStyles from '../meshcore/MeshCoreThread.module.css';
@@ -242,7 +242,7 @@ export default function LxmfThread({ peer }: { peer: string }) {
         peerName={name}
         onCancel={() => setBlocking(false)}
         onConfirm={async ({ deleteHistory }) => {
-          if (!(await rns.blockDestination(peer, { deleteHistory }))) throw new Error();
+          await blockThenDelete(rns, peer, deleteHistory, t);
           setBlocking(false);
           void navigate(base);
         }}

@@ -67,6 +67,19 @@ describe('block a Reticulum destination', () => {
     );
   });
 
+  it('blocked but the history not deleted: the sheet says exactly that', async () => {
+    renderReticulum(KIFISIA, {
+      fixtures: { ...fixtures, 'DELETE /api/sources/:id/reticulum/messages/:peer': () => new Response(JSON.stringify({ success: false, error: 'Database busy' }), { status: 500 }) },
+    });
+    await loaded();
+    openMenu();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Block' }));
+    const sheet = await screen.findByRole('dialog');
+    fireEvent.click(within(sheet).getByRole('checkbox'));
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Block and delete history' }));
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('Blocked, but the stored history could not be deleted.');
+  });
+
   it('a blocked conversation says so and Unblock lifts it', async () => {
     blocked = [{ destinationHash: RNS.kifisia, blockedAt: Date.now() - 60_000, note: null }];
     renderReticulum(KIFISIA, { fixtures });
