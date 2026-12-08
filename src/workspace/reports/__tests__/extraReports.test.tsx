@@ -30,11 +30,17 @@ describe('the extra reports', () => {
     expect(within(await list()).getByRole('link', { name: 'Walkabout' })).toHaveAttribute('href', '/overview/reports/walkabout');
   });
 
-  it('a signed-in user who is not an admin has no Firmware Status, even by its link', async () => {
+  it('a signed-in user who is not an admin has no Firmware Status in the list', async () => {
     renderReports('/overview/reports', { permissions: { bySource: {} } });
     const all = await names();
     expect(all).toContain('Walkabout');
     expect(all).not.toContain('Firmware Status');
+  });
+
+  it("that user's link to Firmware Status goes back to the list", async () => {
+    renderReports('/overview/reports/firmware-status', { permissions: { bySource: {} } });
+    await list();
+    expect(screen.queryByRole('heading', { level: 2, name: /Firmware Status/ })).toBeNull();
   });
 
   it('a signed-out viewer has neither Walkabout nor Firmware Status', async () => {
