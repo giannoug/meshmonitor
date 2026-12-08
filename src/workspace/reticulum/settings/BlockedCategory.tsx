@@ -5,6 +5,7 @@
  * here. It reads through today's hook (`useReticulum`, as Classic's view does
  * while open). Database only: nothing goes over RNS or LXMF.
  */
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useSettings } from '../../../contexts/SettingsContext';
@@ -25,10 +26,13 @@ export default function BlockedCategory({ sourceId }: CategoryProps) {
   const { timeFormat, dateFormat } = useSettings();
   const rns = useReticulum({ sourceId });
   const canWrite = hasPermission('messages', 'write', { sourceId }) && authStatus?.authenticated === true;
+  // Only this page's own action reports here: the hook's other reads (nodes, status) are not what this page shows.
+  const [failed, setFailed] = useState(false);
+  const unblock = async (hash: string) => setFailed(!(await rns.unblockDestination(hash)));
   return (
     <McPage>
       <p className={mc.lead}>{t('reticulum.block.list_help')}</p>
-      {rns.error && <p className={styles.errorText} role="alert">{rns.error}</p>}
+      {failed && <p className={styles.errorText} role="alert">{rns.error ?? t('errors.generic')}</p>}
       <SettingGroup title={t('reticulum.block.list_title', 'Blocked destinations')}>
         {rns.blockedDestinations.length === 0 ? (
           <p className={mc.muted}>{t('reticulum.block.list_empty', 'No blocked destinations.')}</p>
@@ -47,7 +51,7 @@ export default function BlockedCategory({ sourceId }: CategoryProps) {
                   className={mc.button}
                   disabled={!canWrite}
                   aria-label={t('reticulum.block.unblock_named', { peer: name })}
-                  onClick={() => void rns.unblockDestination(b.destinationHash)}
+                  onClick={() => void unblock(b.destinationHash)}
                 >
                   <UiIcon name="blocked" size={16} /> {t('reticulum.block.unblock', 'Unblock')}
                 </button>

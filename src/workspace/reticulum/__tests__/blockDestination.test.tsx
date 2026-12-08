@@ -120,6 +120,24 @@ describe('block a Reticulum destination', () => {
     expect(await screen.findByText('No blocked destinations.')).toBeInTheDocument();
   });
 
+  it("the blocked list shows no error for reads it does not need, but does for a failed Unblock", async () => {
+    blocked = [{ destinationHash: RNS.marousi, blockedAt: Date.now() - 60_000, note: null }];
+    const forbidden = () => new Response(JSON.stringify({ success: false, error: 'Forbidden' }), { status: 403 });
+    renderReticulum(`${RNS_URL}/settings/blocked`, {
+      fixtures: {
+        ...fixtures,
+        // A viewer with messages:read but no nodes:read: the hook's node reads are refused.
+        'GET /api/sources/:id/reticulum/destinations': forbidden,
+        'DELETE /api/sources/:id/reticulum/blocked/:hash': forbidden,
+      },
+    });
+    const unblock = await screen.findByRole('button', { name: /^Unblock / }, { timeout: 8000 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(unblock);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+
   it('without send rights: no Block, and the list is read-only', async () => {
     blocked = [{ destinationHash: RNS.marousi, blockedAt: Date.now() - 60_000, note: null }];
     const permissions = { bySource: { 'src-rns': { nodes: read, messages: read, connection: read, configuration: read } } };
