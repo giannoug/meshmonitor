@@ -51,17 +51,18 @@ import pages from './SettingsPages.module.css';
 import styles from './Autosave.module.css';
 import { NEW_NODE_CAP_PER_HOUR, NEW_NODE_LEARN_HOURS } from '../../../utils/newNodeAlertLimits';
 
-/** Today's note under "Newly Found Nodes" and hint under the list, per the source's capabilities. */
-const NEW_NODE_NOTE_KEYS = {
+/**
+ * Today's note under "Newly Found Nodes" and hint under the list, for the
+ * source types this page serves (a MeshCore repeater has its own page).
+ */
+const NEW_NODE_NOTE_KEYS: Partial<Record<string, string>> = {
   feed_learning: 'notifications.new_nodes_feed_note',
   reticulum_learning: 'notifications.new_nodes_reticulum_note',
-  repeater_learning: 'notifications.new_nodes_repeater_note',
-} as const;
-const UNSUPPORTED_HINT_KEYS = {
+};
+const UNSUPPORTED_HINT_KEYS: Partial<Record<string, string>> = {
   ingest: 'notifications.ingest_unsupported_hint_feed',
   reticulum: 'notifications.reticulum_unsupported_hint',
-  repeater: 'notifications.repeater_unsupported_hint',
-} as const;
+};
 
 type Prefs = NotificationPreferenceDefaults;
 type BoolField = { [K in keyof Prefs]: Prefs[K] extends boolean ? K : never }[keyof Prefs];
@@ -81,6 +82,8 @@ function NotificationRows({ sourceId }: { sourceId: string }) {
   const { authStatus, hasPermission } = useAuth();
   const isAdmin = authStatus?.user?.isAdmin ?? false;
   const caps = notificationCapabilities(sourceType);
+  const newNodeNote = caps.newNodeNote ? NEW_NODE_NOTE_KEYS[caps.newNodeNote] : undefined;
+  const unsupportedHint = caps.unsupportedHint ? UNSUPPORTED_HINT_KEYS[caps.unsupportedHint] : undefined;
   const radio = sourceType === 'meshtastic_tcp';
   const { data: prefs, isLoading, isError, refetch } = useNotificationPrefs(sourceId);
   if (isLoading) return <StateView kind="loading" />;
@@ -115,8 +118,7 @@ function NotificationRows({ sourceId }: { sourceId: string }) {
           toggle(
             'notifyOnNewNode',
             t('notifications.new_nodes'),
-            caps.newNodeNote &&
-              t(NEW_NODE_NOTE_KEYS[caps.newNodeNote], { hours: NEW_NODE_LEARN_HOURS, cap: NEW_NODE_CAP_PER_HOUR }),
+            newNodeNote && t(newNodeNote, { hours: NEW_NODE_LEARN_HOURS, cap: NEW_NODE_CAP_PER_HOUR }),
           )}
         {caps.nodeMonitoring && toggle(
           'notifyOnLowBattery',
@@ -129,7 +131,7 @@ function NotificationRows({ sourceId }: { sourceId: string }) {
         {caps.traceroute && toggle('notifyOnTraceroute', t('notifications.traceroutes'))}
         {caps.waypoint && toggle('notifyOnWaypoint', t('notifications.notify_on_waypoint', 'Waypoint arrivals'))}
         {caps.nodeMonitoring && toggle('notifyOnInactiveNode', t('notifications.notify_on_inactive_node'), t('workspace.settings.notifications.inactive_help'))}
-        {caps.unsupportedHint && <p className={pages.groupNote}>{t(UNSUPPORTED_HINT_KEYS[caps.unsupportedHint])}</p>}
+        {unsupportedHint && <p className={pages.groupNote}>{t(unsupportedHint)}</p>}
       </SettingGroup>
 
       <AdvancedCard label={t('workspace.settings.notifications.advanced')}>

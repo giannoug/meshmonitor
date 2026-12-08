@@ -65,7 +65,6 @@ import { useStatusSetting } from './useStatusSetting';
 import pages from '../settings/categories/SettingsPages.module.css';
 import prefs from '../you/preferences/Preferences.module.css';
 import styles from './Server.module.css';
-import solarStyles from '../../components/SolarMonitoringSettings.module.css';
 
 const PE_KEY = ['workspace', 'positionEstimation', 'status'];
 const AE_KEY = ['workspace', 'autoEnrichment', 'status'];
@@ -721,10 +720,10 @@ export function SolarRows() {
                 </p>
               )}
               {u && (
-                // Today's calls-per-grid table, in today's styles.
-                <div className={solarStyles.estimate} data-testid="solar-usage-estimate">
+                // Today's calls-per-grid table.
+                <div className={styles.solarEstimate} data-testid="solar-usage-estimate">
                   <p className={pages.infoHelp}>{t('settings.solar_estimate_intro', { nodes: u.activeNodes.toLocaleString(), hours })}</p>
-                  <table className={solarStyles.table}>
+                  <table className={styles.solarTable}>
                     <thead>
                       <tr>
                         <th>{t('settings.solar_estimate_grid')}</th>
@@ -737,7 +736,7 @@ export function SolarRows() {
                         const key = String(g);
                         const cells = u.cellsByGrid[key] ?? 0;
                         const rowCalls = callsPerDay(cells, hours);
-                        const rowClass = [key === grid ? solarStyles.selected : '', rowCalls > budget ? solarStyles.over : ''].filter(Boolean).join(' ');
+                        const rowClass = [key === grid ? styles.solarSelected : '', rowCalls > budget ? styles.solarOver : ''].filter(Boolean).join(' ');
                         return (
                           <tr key={key} className={rowClass || undefined} aria-current={key === grid ? 'true' : undefined}>
                             <td>{key}°</td>

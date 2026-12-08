@@ -8,7 +8,7 @@
  * desktop, in a sheet on the phone, where rows are cards at 52 px and up.
  * Nothing here sends on the network; Favourite and Copy stay in MeshMonitor.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSettings } from '../../contexts/SettingsContext';
@@ -50,9 +50,8 @@ export default function DestinationsPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const canFavorite = hasPermission('nodes', 'write', { sourceId });
-  // Today's type filter (#6709), remembered per source in this browser.
+  // Today's type filter (#6709), remembered per source in this browser (the screen remounts per source).
   const [selectedTypes, setSelectedTypes] = useState<string[]>(() => loadDestinationTypeFilter(sourceId));
-  useEffect(() => setSelectedTypes(loadDestinationTypeFilter(sourceId)), [sourceId]);
   const typeOptions = useMemo(() => buildDestinationTypeOptions(destinations), [destinations]);
   // A saved type no longer on this network is dropped quietly; before the list loads, keep the saved one.
   const activeTypes = useMemo(() => {
