@@ -8,7 +8,9 @@
  */
 import { describe, it, expect, vi, onTestFinished } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { MC } from '../../__fixtures__/meshcore';
 import { announceMarkedAll } from '../markedAllSignal';
+import { loadDmLastRead } from '../../../components/MeshCore/meshcoreUnreadStore';
 import { HELTEC, renderMeshCore, requests } from './renderMeshCore';
 
 vi.mock('../../../contexts/WebSocketContext', async (orig) => (await import('./mocks')).wsMock(orig));
@@ -56,5 +58,25 @@ describe('MeshCore Mark all as Read and the open thread', () => {
     fireEvent.click(item);
     await waitFor(() => expect(requests('POST', /\/api\/read-state/)).toBeGreaterThan(0));
     expect(log.writes.filter((w) => w.path.includes('/meshcore/'))).toEqual([]);
+  });
+
+  it("Mark all includes a muted peer's backlog, as Classic (muting hides the dot, not the backlog)", async () => {
+    renderMeshCore(`${HELTEC}/channel/1`, {
+      fixtures: {
+        // Glyfada Beach's DM is the only unread one, and it is muted.
+        'GET /api/push/preferences': (u: URL) =>
+          u.searchParams.get('sourceId') === 'src-heltec' ? { mutedChannels: [], mutedDMs: [{ nodeUuid: MC.glyfada, muteUntil: null }] } : undefined,
+      },
+    });
+    await screen.findAllByRole('log');
+    // Let the mute list land before opening the menu.
+    await waitFor(() => expect(requests('GET', /\/api\/push\/preferences/)).toBeGreaterThan(0));
+    await act(() => new Promise((r) => setTimeout(r, 300)));
+    fireEvent.click(await screen.findByRole('button', { name: 'Direct message list options' }));
+    const item = await screen.findByRole('menuitem', { name: 'Mark all as Read' });
+    expect(item).toBeEnabled();
+    const before = loadDmLastRead('src-heltec')[MC.glyfada] ?? 0;
+    fireEvent.click(item);
+    await waitFor(() => expect(loadDmLastRead('src-heltec')[MC.glyfada] ?? 0).toBeGreaterThan(before));
   });
 });
