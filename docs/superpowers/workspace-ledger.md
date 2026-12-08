@@ -1890,3 +1890,7 @@ Merged upstream 7d01a0b (#6765, #6766, dependency bumps). Migrations moved to 26
 ## Third upstream merge pass
 
 Merged upstream 45c707e (two dependency bumps). The conflicts were `package.json` and `package-lock.json`: upstream's lock plus the branch's Playwright entries. The Classic chrome snapshots follow lucide-react 1.87.0. Rulings MR–MS, with the verification, is in `workspace-final-report.md` under "Third upstream merge pass".
+
+## Known small issues pass
+
+Part 1 of `workspace-next.md` (K1–K6) after #6683 merged: Room Sync after a room login (K6), one mark-read on DM open (K1), a browser prompt on reload or close with settings edits queued (K2), change dots in the settings list (K4), and the owner's calls to keep Enter inert in the ACL manager (K3) and the `workspace.*` coverage filter (K5). Rulings MV–NA, with the verification, are in `workspace-final-report.md` under "Known small issues pass (K1–K6)".

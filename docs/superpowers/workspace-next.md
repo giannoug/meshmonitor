@@ -6,7 +6,7 @@ The opt-in Workspace layout merged upstream as #6683 (9190756) on 2026-12-07. Th
 
 1. `CLAUDE.md`: hard rules, the mesh impact checklist, the response envelope, the lint ratchet.
 2. This file.
-3. `docs/superpowers/workspace-ledger.md` and `workspace-final-report.md`: every past decision is a lettered **Ruling** with its reason. Don't reopen one without the owner. The last letter used is **MU**, so the next ruling is **MV**.
+3. `docs/superpowers/workspace-ledger.md` and `workspace-final-report.md`: every past decision is a lettered **Ruling** with its reason. Don't reopen one without the owner. The last letter used is **NA**, so the next ruling is **NB**.
 4. `docs/superpowers/specs/2026-11-13-workspace-redesign-design.md`: the design rules (Classic parity, reuse Classic's hooks and handlers, no new send paths without review).
 
 ## How we work
@@ -62,12 +62,12 @@ None of these sends anything on the mesh.
 
 | # | Issue | Where | Approach | Size |
 |---|---|---|---|---|
-| K1 | A DM's mark-read posts twice when the DM opens (KE). | Effect #7 in `src/hooks/useMessagingView.ts:603-610` (deps include `currentDMMsgCount`, so it fires on selection and again as the DM's messages load). Latch in `src/workspace/chat/DmConversation.tsx:119-135` (`anchorsReady` → `setSelectedDMNode`). POST `/api/messages/mark-read` via `MessagingContext.tsx:203`. | Make the latch wait for the poll to deliver the DM's messages before selecting, as KE says; don't change the shared effect (Classic uses it). Reproduce first: `o3-security` pins the current single-post case. | S–M |
-| K2 | Browser Back out of settings drops queued edits; the in-app leave guard works (JP). | `src/workspace/settings/LeaveGuard.tsx` catches link clicks only; its `shortcut:` note says Back and programmatic navigation are not caught. No `beforeunload`. The app uses BrowserRouter, so `useBlocker` is not available. | Options for the owner: (a) a `beforeunload` prompt while dirty (covers reload and closing the tab, not Back); (b) a `popstate` guard; (c) moving to a data router (large, app-wide). Recommend (a) + (b). | M |
+| K1 | A DM's mark-read posts twice when the DM opens (KE). | `src/workspace/chat/DmConversation.tsx` latch; test `k1-dm-mark-read`. | **Done, fb49072, ruling MW:** the latch also waits for the poll's answer (or an offline/disabled device). Still two POSTs when the DM's messages come from "load older" rather than the poll (see MW). | — |
+| K2 | Browser Back out of settings drops queued edits; the in-app leave guard works (JP). | `src/workspace/settings/LeaveGuard.tsx`; tests in `leaveGuard.test.tsx`. | **Done (option a), df0ee5d, ruling MX:** `beforeunload` asks on reload, closing the tab and leaving the site. In-app Back is still not caught (owner's choice). | — |
 | K3 | Enter in the MeshCore ACL manager does nothing (JI). | `src/workspace/meshcore/remote/AclManager.tsx` (Apply is `type="button"`, no form). Used in `RepeaterSettingsCategory.tsx:155,163` and `meshcore/settings/ConsoleCategory.tsx:87`. Classic `MeshCoreAclManager.tsx:76` submits on Enter. | **Closed, ruling MY (owner's call, 2026-12-08):** Enter stays inert; Apply sends `setperm` over the mesh with no confirm. | — |
-| K4 | The settings sidebar has no unsaved-change dots. | `src/workspace/settings/SettingsList.tsx`; the only dirty count is in the save dock (`SettingsFrame.tsx`). | Expose each category's dirty state from the frame and draw a dot. Needs a visual call (b3 in the leftovers triage). | M |
+| K4 | The settings sidebar has no unsaved-change dots. | `dirtyCategoriesStore.ts`, `SettingsFrame.tsx`, `SettingsList.tsx`; test `k4-change-dots`. | **Done, eb80ba9, ruling NA** (owner reopened JQ): a warning-tone dot on queued radio categories and on a group whose queued child is not listed. | — |
 | K5 | Translation coverage leaves out `workspace.*` keys (BI). | `src/config/i18nLanguageCoverage.test.ts:73-74`. | **Ruled MZ (owner's call, 2026-12-08):** the filter stays until the Workspace leaves preview. Measured then: without it fr 40.88 %, ru 40.87 %, zh_Hans 40.88 %, zh_Hant 42.59 % fall under 50 %; add them to `KNOWN_PARTIAL` or translate when it goes. | S, later |
-| K6 | After a room login, Room Sync's switch stays off until the room is reopened, in both layouts (LE). Not in the user list, but in the PR body. | Server sends `syncReenabled` from `/rooms/login` and `/rooms/login-with-saved` (`meshcoreMessagingRoutes.ts` ~790/866-872, ~886/934-935). `useMeshCore.ts` `loginRoom` (~2913) and `loginRoomWithSaved` (~2935) type the field but never copy it. Readers: Classic `MeshCoreRoomsView.tsx:448,543`, Workspace `src/workspace/meshcore/useMeshCoreRoom.ts:91,115`. | Copy `syncReenabled` from the response in both functions. A Classic hook fix, so an upstream-facing PR. | S |
+| K6 | After a room login, Room Sync's switch stays off until the room is reopened, in both layouts (LE). | `src/components/MeshCore/hooks/useMeshCore.ts`; test `useMeshCore.roomLogin.test.ts`. | **Done, eea922a, ruling MV.** A Classic hook fix: raise it upstream. | — |
 
 ## Part 2: upstream features the Workspace doesn't show yet
 
@@ -111,7 +111,7 @@ For each, write the airtime and spam answers (CLAUDE.md checklist) and get the o
 
 ## Suggested order
 
-1. **Part 1:** K6 (one-line Classic fix), K3 and K5 (owner's calls), K1, then K2 and K4.
+1. **Part 1:** done (2026-12-08, rulings MV–NA).
 2. **Privacy first in part 2:** F13 and F17, since anonymous viewers may see more in the Workspace than in Classic. Check that before anything cosmetic.
 3. **Small display and settings items**, one PR per area:
    - Server: F1, F2, F15.
@@ -124,9 +124,7 @@ For each, write the airtime and spam answers (CLAUDE.md checklist) and get the o
 
 ## Open questions for the owner
 
-- K2: which Back guard (beforeunload, popstate, or a data router)?
-- K3: keep Enter disabled in the ACL manager, or add Enter with a confirm?
-- K5: when does the Workspace leave preview, so the `workspace.*` exclusion can go?
+- K5: when does the Workspace leave preview, so the `workspace.*` exclusion can go? (Kept for now, ruling MZ. K2 and K3 were answered on 2026-12-08: MX, MY.)
 - F14: add Classic's transparent-mode banner to the Workspace too?
 - F17: the global public-instance switches are missing from the Workspace as well. Include them in this item?
 - S1/S2: the Workspace design so far adds no new send path; this needs a decision.

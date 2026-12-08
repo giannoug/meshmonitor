@@ -3203,3 +3203,28 @@ At ec42d8e, after `npm ci` from the merged lock; PostgreSQL and MySQL not runnin
 | `tsc` client / server | Exit 0 / exit 0. |
 | Vitest `--maxWorkers=4`, whole repo, before MS | 8 failed: the seven Classic chrome snapshots (MS) and `10-08-message-actions` "shows the board" (a "Message anyway" lookup under load; its file passed 29 / 29 alone and the chat folder 159 / 159 twice). |
 | Vitest `--maxWorkers=4`, whole repo, at ec42d8e | 47,851 total · 45,741 passed · 0 failed · `numPendingTests` 2,110 (1,056 PostgreSQL, 1,054 MySQL, skipped without their containers) · 3,367 files. |
+
+## Known small issues pass (K1–K6)
+
+Part 1 of `workspace-next.md`, after #6683 merged. Plan: [plans/2026-12-08-workspace-known-issues.md](plans/2026-12-08-workspace-known-issues.md); the owner's calls on K2–K5 came first. One commit per item, run inline with a whole-branch review at the end (0 Critical, 0 Important). Nothing here sends on the mesh, fires a notification or arms a timer. Rulings MV–NA.
+
+### Rulings
+
+- **MV.** K6: `loginRoom` and `loginRoomWithSaved` in `useMeshCore` copy `syncReenabled` from the response, as `loginRemote` does. Classic's Rooms view and the Workspace's `useMeshCoreRoom` already read it, so both layouts show Room Sync on right after a login. Closes LE's upstream note. A Classic hook fix, so the owner raises it upstream by hand. Test `useMeshCore.roomLogin.test.ts` (eea922a).
+  - Cost if wrong: the switch shows off until the room is reopened (the old behaviour).
+- **MW.** K1 (KE's root cause): DmConversation selects the DM only after the poll has answered (data or error), or straight away when the device is offline or disabled and there is no poll. Selection and the DM's messages then land together, so `useMessagingView`'s effect #7 posts mark-read once. The shared effect is unchanged (Classic uses it). Test `k1-dm-mark-read`: a slow first poll (two POSTs before the fix), a poll that always fails, and a poll that never answers on an offline device; dropping either release fails its test. Still two POSTs when the DM's messages are not in the poll's last 100 and come from "load older" (effect #5), which changes the count again; mark-read is idempotent, so left as is (fb49072).
+  - Cost if wrong: on a slow link the DM is selected, and a handed "Send a DM" draft is filled in, one poll later.
+- **MX.** K2 (JP), owner's choice (a): while radio edits are queued or a page holds unsaved edits, LeaveGuard adds a `beforeunload` handler, so reload, closing the tab and leaving the site ask through the browser's own prompt. In-app Back is still not caught: under `BrowserRouter`, React Router handles `popstate` before any guard and the frame unmounts with its queue; that needs a placeholder history entry or a data router (not chosen). The prompt also comes before the app's own reloads while edits are queued (logout, the backend-version reload, Data › Reset); that protects the edits and is left as is (df0ee5d).
+  - Cost if wrong: Back still drops queued edits; a user who cancels the prompt on logout stays on a page whose session has ended.
+- **MY.** K3 (JI, JN), owner's call: Enter in the Workspace ACL manager stays inert. Apply is the only way to send `setperm`, which goes over the mesh with no confirm and is not in the server's danger list. Classic keeps Enter. Item closed (3d460bc).
+  - Cost if wrong: a keyboard user clicks Apply.
+- **MZ.** K5 (BI, JO), owner's call: `workspace.*` stays out of the translation coverage count until the Workspace leaves preview. Measured on 2026-12-08: without the filter, fr 40.88 %, ru 40.87 %, zh_Hans 40.88 % and zh_Hant 42.59 % fall under the 50 % line (2,185 of 11,638 keys are `workspace.*`). When the filter goes, add them to `KNOWN_PARTIAL` or translate (3d460bc).
+  - Cost if wrong: coverage figures overstate Workspace translation.
+- **NA.** K4 (DR; JQ reopened by the owner): the settings list marks each category with queued radio edits, and a group row whose queued child is not listed under it, with a dot in the save bar's warning tone ("Unsaved changes" for screen readers, so the row's link name gains those words). The desktop sidebar is drawn by the shell outside the frame that owns the queue, so the frame publishes its queued category ids to a module store (`dirtyCategoriesStore.ts`, shaped like `remoteTargetStore.ts`) and clears them on unmount. With a remote node configured, nothing is published: its list shows no dots for this radio's queue. Categories with their own save (MQTT, In MeshMonitor) get no dot. Test `k4-change-dots` (eb80ba9).
+  - Cost if wrong: a dot that lags or is missing; no control lost.
+
+### Deferred minors (final review)
+
+- K1 still posts twice on the "load older" path (in MW).
+- K2 also prompts before app-initiated reloads (in MX).
+- A handed "Send a DM" draft now lands one poll later and overwrites anything typed in that window (an existing race, now one poll round-trip wider).
