@@ -162,11 +162,11 @@ export default function MeshCoreSidebar({ source, onNavigate, variant = 'sidebar
       sourceId,
       Object.entries(lists.unread.channelLatest).map(([idx, ts]) => ({ kind: 'meshcore_channel' as const, key: idx, ts })),
     );
-    announceMarkedAll(sourceId);
+    announceMarkedAll(sourceId, 'channel');
   };
   const markAllRooms = () => {
     markManyRead(sourceId, [...lists.unread.roomLatest].map(([key, ts]) => ({ kind: 'meshcore_room' as const, key, ts })));
-    announceMarkedAll(sourceId);
+    announceMarkedAll(sourceId, 'room');
   };
   // Classic's DM mark-all (#6261): every peer with a message past its marker, muted peers included
   // (muting hides the dot, not the backlog).

@@ -46,8 +46,19 @@ describe('MeshCore Mark all as Read and the open thread', () => {
     renderMeshCore(`${HELTEC}/channel/1`);
     await screen.findAllByRole('log');
     scrollTo.mockClear();
-    act(() => announceMarkedAll('some-other-source'));
+    act(() => announceMarkedAll('some-other-source', 'channel'));
     expect(scrollTo.mock.contexts).not.toContain(threadLog());
+  });
+
+  it('marking all rooms read does not move an open channel thread', async () => {
+    const scrollTo = spyScroll();
+    renderMeshCore(`${HELTEC}/channel/1`);
+    await screen.findAllByRole('log');
+    scrollTo.mockClear();
+    act(() => announceMarkedAll('src-heltec', 'room'));
+    expect(scrollTo.mock.contexts).not.toContain(threadLog());
+    act(() => announceMarkedAll('src-heltec', 'channel'));
+    expect(scrollTo.mock.contexts).toContain(threadLog());
   });
 
   it('the direct message list has Mark all as Read', async () => {

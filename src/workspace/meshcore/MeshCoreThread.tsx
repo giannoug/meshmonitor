@@ -31,7 +31,7 @@ import { meshcoreDisplayTimeMs } from '../../utils/meshcoreMessageTime';
 import { isNearBottom, DEFAULT_NEAR_BOTTOM_THRESHOLD_PX } from '../../utils/scrollNearBottom';
 import { resolveUnreadAnchorId, shouldSuppressDivider } from '../../utils/unreadAnchor';
 import { useUserPreferences } from '../prefs/useUserPreferences';
-import { useOnMarkedAll } from './markedAllSignal';
+import { useOnMarkedAll, type MarkedAllKind } from './markedAllSignal';
 import { useIsPhone } from '../shell/useIsPhone';
 import MessageRowD, { type MessageActionKind, type RowTranslationActions } from '../chat/MessageRowD';
 import type { MessageActionContext } from '../chat/messageActions';
@@ -53,8 +53,8 @@ export interface McRow {
 export interface MeshCoreThreadProps {
   /** Changes per conversation: re-arms the entry scroll. */
   conversationKey: string;
-  /** This device's id: its sidebar's Mark all as Read scrolls the thread to its newest message. */
-  markedAllSourceId?: string;
+  /** This device's id and the thread's kind: the sidebar's Mark all as Read for that list scrolls it to its newest message. */
+  markedAll?: { sourceId: string; kind: MarkedAllKind };
   ariaLabel: string;
   messages: MeshCoreMessage[];
   contacts: MeshCoreContact[];
@@ -156,7 +156,7 @@ export default function MeshCoreThread(props: MeshCoreThreadProps) {
 
   // Scrolling: the entry scroll once per conversation, following new messages at the bottom, Jump to Bottom.
   const listRef = useRef<HTMLDivElement>(null);
-  useOnMarkedAll(props.markedAllSourceId, () => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }));
+  useOnMarkedAll(props.markedAll?.sourceId, props.markedAll?.kind ?? 'channel', () => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }));
   const entry = useRef<{ key: string; done: boolean }>({ key: conversationKey, done: false });
   const nearBottom = useRef(true);
   const lastId = useRef<string | undefined>(undefined);
