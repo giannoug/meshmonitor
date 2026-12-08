@@ -50,6 +50,7 @@ import OfflineBanner from '../devices/OfflineBanner';
 import Sheet from '../patterns/Sheet';
 import ConfirmSheet from '../patterns/ConfirmSheet';
 import RowMenu from '../patterns/RowMenu';
+import BlockSheet from './BlockSheet';
 import DestinationPanel from './DestinationPanel';
 import { peerMark, peerTone, peerName, routeLine, shortHash, useRnsRuntime } from './runtime';
 import threadStyles from '../meshcore/MeshCoreThread.module.css';
@@ -80,6 +81,7 @@ export default function LxmfThread({ peer }: { peer: string }) {
   const { sourceId, deviceName, rns } = useRnsRuntime();
   const navigate = useNavigate();
   const [removing, setRemoving] = useState<'hide' | 'delete' | null>(null);
+  const [blocking, setBlocking] = useState(false);
   // Today's mute (ReticulumDmsView): keyed by the peer hash in lower case, the server's mute key.
   const mute = useOptionalMuteSettings();
   const muteKey = peer.toLowerCase();
@@ -187,6 +189,8 @@ export default function LxmfThread({ peer }: { peer: string }) {
   // Today's remove / delete (#6741): a signed-in user who may send here.
   const canManage = canWrite && authStatus?.authenticated === true;
   const messageCount = rns.conversations.find((c) => c.peerHash === peer)?.messageCount ?? 0;
+  // Today's block (#6743): its messages are dropped on arrival for every user of this source.
+  const blocked = rns.blockedDestinations.some((b) => b.destinationHash === peer);
   const header = (
     <header className={headStyles.header}>
       {isPhone && (
@@ -215,9 +219,12 @@ export default function LxmfThread({ peer }: { peer: string }) {
           )}
           {canManage && (
             <RowMenu
-              label={t('reticulum.dms.remove_conversation', 'Remove conversation')}
+              label={t('workspace.chat.more_actions')}
               items={[
-                { key: 'hide', label: t('reticulum.dms.remove_hide', 'Remove from list'), icon: 'close', onSelect: () => setRemoving('hide') },
+                blocked
+                  ? { key: 'unblock', label: t('reticulum.block.unblock', 'Unblock'), icon: 'blocked', onSelect: () => void rns.unblockDestination(peer) }
+                  : { key: 'block', label: t('reticulum.block.action', 'Block'), icon: 'blocked', danger: true, onSelect: () => setBlocking(true) },
+                { key: 'hide', label: t('reticulum.dms.remove_hide', 'Remove from list'), icon: 'visibilityOff', onSelect: () => setRemoving('hide') },
                 {
                   key: 'delete',
                   label: t('reticulum.dms.remove_delete', 'Delete history ({{count}})', { count: messageCount }),
@@ -230,6 +237,16 @@ export default function LxmfThread({ peer }: { peer: string }) {
           )}
         </div>
       )}
+      <BlockSheet
+        open={blocking}
+        peerName={name}
+        onCancel={() => setBlocking(false)}
+        onConfirm={async ({ deleteHistory }) => {
+          if (!(await rns.blockDestination(peer, { deleteHistory }))) throw new Error();
+          setBlocking(false);
+          void navigate(base);
+        }}
+      />
       <ConfirmSheet
         open={removing !== null}
         title={t('reticulum.dms.remove_title', 'Remove conversation with {{peer}}?', { peer: name })}
@@ -354,6 +371,12 @@ export default function LxmfThread({ peer }: { peer: string }) {
     <div className={styles.thread}>
       {header}
       <OfflineBanner sourceId={sourceId} />
+      {blocked && (
+        <p className={styles.identityNote} role="status">
+          <UiIcon name="blocked" size={16} />
+          <span>{t('reticulum.block.banner', 'This destination is blocked. Its new messages are dropped.')}</span>
+        </p>
+      )}
       {identity?.destinationHash && (
         <p className={styles.identityNote} role="note">
           <UiIcon name="key" size={16} />
