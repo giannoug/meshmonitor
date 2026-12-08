@@ -432,6 +432,7 @@ export default function MeshCoreChannelThread({ idx }: { idx: number }) {
       <div className={threadStyles.column}>
         <MeshCoreThread
           conversationKey={`${sourceId}:channel-${idx}`}
+          markedAllSourceId={sourceId}
           ariaLabel={`# ${name}`}
           messages={ch.messages}
           contacts={contacts}

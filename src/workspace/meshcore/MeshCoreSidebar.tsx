@@ -41,6 +41,7 @@ import {
 import { calculateDistance, formatDistance } from '../../utils/distance';
 import { useSettingsOptional } from '../../contexts/SettingsContext';
 import { advertHasPosition } from '../../utils/meshcoreAdvertPosition';
+import { announceMarkedAll } from './markedAllSignal';
 import RowMenu, { type RowMenuItem } from '../patterns/RowMenu';
 import Sheet from '../patterns/Sheet';
 import { useDeviceTab } from '../shell/deviceTabs';
@@ -155,13 +156,24 @@ export default function MeshCoreSidebar({ source, onNavigate, variant = 'sidebar
   };
   const dms = [...lists.dmPeers].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
 
-  const markAllChannels = () =>
+  // Each also takes the open thread to its newest message, as Classic's views do.
+  const markAllChannels = () => {
     markManyRead(
       sourceId,
       Object.entries(lists.unread.channelLatest).map(([idx, ts]) => ({ kind: 'meshcore_channel' as const, key: idx, ts })),
     );
-  const markAllRooms = () =>
+    announceMarkedAll(sourceId);
+  };
+  const markAllRooms = () => {
     markManyRead(sourceId, [...lists.unread.roomLatest].map(([key, ts]) => ({ kind: 'meshcore_room' as const, key, ts })));
+    announceMarkedAll(sourceId);
+  };
+  // Classic's DM mark-all (MeshCoreDirectMessagesView): each unread peer up to its newest message.
+  const markAllDms = () =>
+    markManyRead(
+      sourceId,
+      dms.filter((p) => lists.unreadDms.has(p.publicKey)).map((p) => ({ kind: 'meshcore_dm' as const, key: p.publicKey, ts: p.lastMessageAt })),
+    );
 
   const channelSortItem = (mode: ChannelSortMode, key: string, fallback: string): RowMenuItem => ({
     key: mode,
@@ -383,7 +395,12 @@ export default function MeshCoreSidebar({ source, onNavigate, variant = 'sidebar
 
       {tab('dms') && (
         <section className={styles.section}>
-          {heading(t('workspace.shell.direct_messages'), lists.unreadDms.size > 0)}
+          {heading(t('workspace.shell.direct_messages'), lists.unreadDms.size > 0, {
+            label: t('workspace.meshcore.dms_menu'),
+            items: [
+              { key: 'read', label: t('channels.mark_all_read_button', 'Mark all as Read'), icon: 'checkAll', disabled: lists.unreadDms.size === 0, onSelect: markAllDms },
+            ],
+          })}
           <ul className={listStyles.list}>
             {dms.map((p) => {
               const unread = lists.unreadDms.has(p.publicKey);
