@@ -12,6 +12,8 @@
  * - PKI direct message decryption (today's global switch, which forgets every
  *   stored key when turned off, as today, with no confirm) and the Reliable
  *   PKI default, saved as you go.
+ * - Public-instance mode (#5156): today's main switch and its four redactions,
+ *   saved as you go; the four are read-only while the main one is off.
  * - Privacy: noindex, the three disclosure links (saved trimmed on blur; on
  *   phone each opens a field, s13n7), and today's hosted documents through
  *   PrivacyDocumentsSection's own hook (Rule X): Write / Edit in a sheet,
@@ -28,6 +30,7 @@ import { useTranslation } from 'react-i18next';
 import { UiIcon } from '../../components/icons';
 import { ACCEPTED_EXTENSIONS, usePrivacyDocuments } from '../../components/settings/usePrivacyDocuments';
 import { useSettings } from '../../contexts/SettingsContext';
+import { PUBLIC_INSTANCE_SETTING_KEYS } from '../../utils/publicInstanceMode';
 import { PRIVACY_DOCUMENT_SLUGS, PRIVACY_LINK_FALLBACK_LABEL, type PrivacyDocumentSlug } from '../../types/privacy';
 import RowMenu from '../patterns/RowMenu';
 import SendsLine from '../patterns/SendsLine';
@@ -158,6 +161,7 @@ function PrivacyGroup() {
         serialize={(v) => (v ? '1' : '0')}
         onSaved={s.setNoIndexEnabled}
       />
+      <PublicInstanceRows />
       <h3 className={styles.subTitle}>{t('settings.privacy_disclosures', 'Disclosure links')}</h3>
       <p className={styles.cardPara}>
         {t('settings.privacy_disclosures_description', 'Shown in the sidebar footer, on the login page, and on public embed maps. Leave a field blank to render no link. Anything you host below overrides the matching URL here.')}
@@ -167,6 +171,37 @@ function PrivacyGroup() {
       <UrlRow k="contactUrl" label={t('settings.contact_url', 'Contact URL')} placeholder="https://example.org/contact" />
       <p className={styles.cardPara}>{t('settings.privacy_url_help', 'Only http:// and https:// links are accepted — anything else is ignored rather than rendered.')}</p>
     </SettingGroup>
+  );
+}
+
+const isOn = (raw: string | undefined) => raw === '1' || raw === 'true';
+const notOff = (raw: string | undefined) => !(raw === '0' || raw === 'false');
+const to01 = (v: boolean) => (v ? '1' : '0');
+
+/** Today's public-instance switches: the main one (off by default) and its four redactions (on by default), editable only while it is on. */
+function PublicInstanceRows() {
+  const { t } = useTranslation();
+  const k = PUBLIC_INSTANCE_SETTING_KEYS;
+  const subs: Array<[string, string]> = [
+    [k.hideLongNames, t('settings.public_instance_hide_long_names', 'Hide long names (short name and node ID stay)')],
+    [k.hidePublicKeys, t('settings.public_instance_hide_public_keys', 'Hide public keys')],
+    [k.roundTimestamps, t('settings.public_instance_round_timestamps', 'Round times down to the hour')],
+    [k.hideMessageText, t('settings.public_instance_hide_message_text', 'Hide message text')],
+  ];
+  return (
+    <AutoToggle
+      k={k.enabled}
+      id={`security.${k.enabled}`}
+      label={t('settings.public_instance_enabled', 'Public-instance mode')}
+      help={t('settings.public_instance_description')}
+      parse={isOn}
+      serialize={to01}
+      render={(on) =>
+        subs.map(([key, label]) => (
+          <AutoToggle key={key} k={key} id={`security.${key}`} label={label} parse={notOff} serialize={to01} disabled={!on} />
+        ))
+      }
+    />
   );
 }
 

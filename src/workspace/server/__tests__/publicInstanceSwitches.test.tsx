@@ -1,0 +1,39 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * Server › Security & privacy carries Classic's public-instance switches: the
+ * main one (off by default) and its four redactions (on by default), which
+ * only matter, and only take a change, while the main one is on. Admins save
+ * them as they go; anyone else sees them read-only, as the other Privacy rows.
+ */
+import { describe, it, expect } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { grants, renderServer } from './serverHarness';
+
+const PATH = '/server/security';
+const settingsWrites = (log: { writes: Array<{ path: string; body?: unknown }> }) => log.writes.filter((w) => w.path === '/api/settings').map((w) => w.body);
+const SUBS = ['Hide long names (short name and node ID stay)', 'Hide public keys', 'Round times down to the hour', 'Hide message text'];
+const sw = (name: string) => screen.getByRole('switch', { name });
+
+describe('public-instance switches on Security & privacy', () => {
+  it('an admin turns on public-instance mode and its four switches follow it', async () => {
+    const { log } = renderServer(PATH);
+    const main = await screen.findByRole('switch', { name: 'Public-instance mode' }, { timeout: 10_000 });
+    expect(main).not.toBeChecked();
+    for (const name of SUBS) {
+      expect(sw(name), name).toBeChecked();
+      expect(sw(name), name).toBeDisabled();
+    }
+    fireEvent.click(main);
+    await waitFor(() => expect(settingsWrites(log)).toContainEqual({ publicInstanceModeEnabled: '1' }));
+    for (const name of SUBS) await waitFor(() => expect(sw(name), name).toBeEnabled());
+    fireEvent.click(sw('Round times down to the hour'));
+    await waitFor(() => expect(settingsWrites(log)).toContainEqual({ publicInstanceRoundTimestamps: '0' }));
+  });
+
+  it('a settings writer who is not an admin sees them read-only', async () => {
+    renderServer(PATH, { permissions: grants({ write: true }) });
+    expect(await screen.findByRole('switch', { name: 'Public-instance mode' }, { timeout: 10_000 })).toBeDisabled();
+    for (const name of SUBS) expect(sw(name), name).toBeDisabled();
+  });
+});
