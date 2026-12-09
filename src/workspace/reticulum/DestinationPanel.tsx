@@ -10,7 +10,8 @@
  */
 import { useState } from 'react';
 import { isLxmfDeliveryDestination } from '../../components/Reticulum/reticulumDestinationTypes';
-import BlockSheet, { blockThenDelete } from './BlockSheet';
+import BlockSheet from './BlockSheet';
+import { blockThenDelete } from './blockThenDelete';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSettings } from '../../contexts/SettingsContext';
