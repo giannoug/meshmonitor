@@ -11,7 +11,7 @@ import type { ReactNode } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expectBoard } from '../../test/boardChecks';
-import { enrichmentCopyCandidates } from '../../__fixtures__/reports';
+import { enrichmentAnalysis, enrichmentCopyCandidates } from '../../__fixtures__/reports';
 import { renderReports, reply } from './renderReports';
 
 vi.mock('../../../contexts/WebSocketContext', async (orig) => ({
@@ -55,11 +55,31 @@ describe('6-07-nodeinfo-enrichment', () => {
     expect(screen.queryByText(SENDS, { exact: false })).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Also push to device NodeDB' }));
     const line = screen.getByText(SENDS, { exact: false });
-    expect(line).toHaveTextContent('Fix all now ≈ 4 packets, more with hops');
+    expect(line).toHaveTextContent('Fix all now ≈ 4 packets, 30 s apart, more with hops');
+    // Every row goes now: nothing waits.
+    expect(line).not.toHaveTextContent('more after that');
     // Beside Fix All, in the push card.
     const card = screen.getByTestId('enrichment-push');
     expect(card).toContainElement(line);
     expect(within(card).getByRole('button', { name: 'Fix All' })).toBeInTheDocument();
+  });
+
+  // #6365: the server sends at most 25 of a Fix All now, 30 s apart; the rest
+  // wait for Auto-Enrichment runs or are not sent. The count says so.
+  it('counts at most 25 sends now, and says what happens to the rest', async () => {
+    const base = enrichmentAnalysis.nodes[0];
+    const many = {
+      nodes: Array.from({ length: 30 }, (_, i) => ({
+        ...base, nodeNum: 0x10000 + i, nodeId: `!0001${String(i).padStart(4, '0')}`, displayName: `Bulk ${i}`,
+      })),
+      summary: { nodeCount: 30, targetCount: 30, fieldCount: 90, keyConflictCount: 0 },
+    };
+    renderReports(ROUTE, { fixtures: { 'GET /api/nodes/enrichment/analysis': () => ({ success: true, data: many }) } });
+    await screen.findByText('Bulk 0', {}, { timeout: 5000 });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Also push to device NodeDB' }));
+    const line = screen.getByText(SENDS, { exact: false });
+    expect(line).toHaveTextContent('Fix all now ≈ 25 packets, 30 s apart, more with hops');
+    expect(line).toHaveTextContent('5 more after that wait for Auto-Enrichment runs (when it is on with push) or are not sent');
   });
 
   it('Fix All posts exactly today’s request on one click (no confirm, as today)', async () => {

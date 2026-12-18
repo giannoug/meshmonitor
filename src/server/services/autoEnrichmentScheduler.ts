@@ -64,6 +64,7 @@ import { validateCron } from '../utils/cronScheduler.js';
 import { analyzeEnrichment, applyEnrichment, type EnrichmentApplyItem } from './nodeInfoEnrichmentService.js';
 import { pushNodeInfoRequestForNode } from './nodeInfoCopyService.js';
 import type { SendOrigin } from '../utils/automationPacketTracker.js';
+import { ENRICHMENT_PUSH_CAP_PER_RUN } from '../../utils/enrichmentPushPacing.js';
 
 // ---------------------------------------------------------------------------
 // Settings keys
@@ -97,7 +98,7 @@ const STATE_KEYS = {
 export const MIN_INTERVAL_MINUTES = 60;
 export const MAX_INTERVAL_MINUTES = 7 * 24 * 60;
 export const DEFAULT_INTERVAL_MINUTES = 6 * 60;
-export const PUSH_CAP_PER_RUN = 25;
+export const PUSH_CAP_PER_RUN = ENRICHMENT_PUSH_CAP_PER_RUN;
 export const PUSH_SPACING_MS = 30_000;
 export const PENDING_PUSH_CAP = 1000;
 
