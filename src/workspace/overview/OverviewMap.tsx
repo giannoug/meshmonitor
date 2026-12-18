@@ -82,9 +82,16 @@ const ANALYSIS_ROUTE = /^\/(overview\/)?analysis\/?$/;
 const AGE_WINDOW = { ageWindow: true };
 
 export default function OverviewMap({ landing = false }: { landing?: boolean }) {
+  // A saved source filter is per browser: the map and the chip use the sources this viewer can read (as the rail).
+  const { data: sources, isSuccess } = useDashboardSources();
+  const { hasPermission, loading: authLoading } = useAuth();
+  const readable = useMemo(
+    () => (isSuccess && !authLoading ? new Set((sources ?? []).filter((s) => canReadSource(hasPermission, s.id)).map((s) => s.id)) : null),
+    [sources, isSuccess, authLoading, hasPermission],
+  );
   return (
     <MapProvider>
-      <MapAnalysisProvider>
+      <MapAnalysisProvider readableSourceIds={readable}>
         <DashboardDataOptionsContext.Provider value={AGE_WINDOW}>
           <OverviewSurface landing={landing} />
         </DashboardDataOptionsContext.Provider>
