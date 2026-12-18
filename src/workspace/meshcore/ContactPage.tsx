@@ -51,7 +51,7 @@ import { appBasename } from '../../init';
 import api from '../../services/api';
 import type { DeviceInfo } from '../../types/device';
 import type { ResourceType } from '../../types/permission';
-import { formatRelativeTime } from '../../utils/datetime';
+import { formatRelativeTime, formatTime } from '../../utils/datetime';
 import { usePublicInstanceView } from '../../hooks/usePublicInstanceView';
 import { meshcoreLastHeardMs } from '../../utils/meshcoreAge';
 import { isHiddenByPositionlessAdvert, readHidePositionlessAdverts } from '../../utils/meshcoreAdvertPosition';
@@ -631,7 +631,7 @@ function AskCard({ a, contacts, selfKey, outPath, pingReason, traceReason, resul
 }) {
   const { t } = useTranslation();
   const { timeFormat } = useSettings();
-  const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: timeFormat === '12' });
+  const clock = (at: number) => formatTime(new Date(at), timeFormat);
   const ping = a.ping?.result;
   if (resultsOnly) {
     if (!ping && !a.trace && !a.traceError && !a.shareNote) return null;
