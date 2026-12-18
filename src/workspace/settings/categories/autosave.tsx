@@ -136,6 +136,7 @@ interface RowBase<T> {
   parse: AutosaveOptions<T>['parse'];
   serialize?: AutosaveOptions<T>['serialize'];
   scoped?: boolean;
+  compareShown?: AutosaveOptions<T>['compareShown'];
   onSaved?(v: T): void;
   /** Off for a reason beyond the page's View only (today's dependent fields). */
   disabled?: boolean;

@@ -47,6 +47,12 @@ export interface AutosaveOptions<T> {
   serialize?(value: T): string;
   /** Write to `?sourceId=`. Default: SettingsTab's split. */
   scoped?: boolean;
+  /**
+   * The row shows a converted, rounded value (km shown in miles): committing
+   * the value it already shows writes nothing, so a km → mi → km round trip
+   * never moves the stored value.
+   */
+  compareShown?: boolean;
   /** After a successful write: today's fan-out to SettingsContext. */
   onSaved?(value: T): void;
 }
@@ -73,7 +79,7 @@ export function useAutosaveSetting<T>(key: string, opts: AutosaveOptions<T>): [T
   const url = `/api/settings${scoped ? query(opts.sourceId) : ''}`;
   return useAutosaveValue<T>(opts.parse(stored), {
     commit: opts.commit,
-    same: (v) => serialize(v) === stored,
+    same: (v) => serialize(v) === stored || (opts.compareShown === true && Object.is(v, opts.parse(stored))),
     write: async (v) => {
       const text = serialize(v);
       await apiService.post(url, { [key]: text });
