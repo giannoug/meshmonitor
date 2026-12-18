@@ -965,9 +965,9 @@ When enabled, MeshMonitor sends a scheduled message to the configured channel at
 - **UI Behavior**: When scheduled sends is enabled, the "Send every X hours" setting is hidden
 - **Immediate Apply**: Changes to the cron schedule take effect immediately without requiring a container restart
 
-**Announce on Start**: When enabled, sends an announcement 30 seconds after MeshMonitor connects to the node (at start, and again on each reconnect)
+**Announce on Start**: When enabled, sends an announcement when MeshMonitor starts, 30 seconds after it first connects to the node. A reconnect to the node (a dropped TCP link, a node reboot) sends nothing
 
-- Includes 1-hour spam protection: it sends nothing if the last announcement went out less than an hour ago, so restarts and reconnects cannot flood the network
+- Includes 1-hour spam protection: it sends nothing if the last announcement went out less than an hour ago, so repeated restarts cannot flood the network
 - Saving settings never sends an announcement, even with this option on. A save also never makes the next scheduled announcement earlier. With an interval schedule, the next one comes at the later of the time already set and one interval after the last announcement. Cron schedules keep their own times
 - Useful for notifying the network that MeshMonitor is back online after maintenance
 

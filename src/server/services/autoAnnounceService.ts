@@ -44,7 +44,8 @@ const ANNOUNCE_BACKLOG_KEY = 'announce';
  * Why the scheduler is being (re)armed (#6365). `startup` is the source
  * connecting (process start or a reconnect); `settingsSaved` is a save of the
  * announce settings. Only `startup` may send an Announce on Start
- * announcement, so a save never puts anything on the mesh by itself.
+ * announcement, so a save never puts anything on the mesh by itself, and only
+ * the first `startup` of the process for a source does (a reconnect does not).
  */
 export type AnnounceStartReason = 'startup' | 'settingsSaved';
 
@@ -73,8 +74,27 @@ export function announceFirstTickAfterSaveMs(
   return Math.max(0, nextAt - now);
 }
 
+/** Announce on Start waits this long after connect (reboot detection, ghost cleanup). */
+const START_ANNOUNCE_DELAY_MS = 30_000;
+/** Announce on Start never sends within this long of the persisted last announcement. */
+const START_ANNOUNCE_GUARD_MS = 60 * 60 * 1000;
+
+/**
+ * Sources whose Announce on Start this process has already handled: sent,
+ * skipped by the 1 h guard, or off at the first connect. Module-level on
+ * purpose: "process start" outlives a manager re-created for the same source.
+ */
+const startAnnouncementDecided = new Set<string>();
+
+/** Test hook: forget every source's start announcement (a fresh process). */
+export function __resetStartAnnouncementsForTests(): void {
+  startAnnouncementDecided.clear();
+}
+
 export class AutoAnnounceService {
   private announceScheduler: CronOrIntervalScheduler | null = null;
+  /** The pending Announce on Start timer: at most one per source. */
+  private startTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly mgr: MeshtasticManager) {}
 
@@ -85,8 +105,9 @@ export class AutoAnnounceService {
 
   /**
    * (Re)arm the scheduler from this source's settings. On `startup` an
-   * interval schedule runs one interval from now and Announce on Start may
-   * send 30 s later (1 h guard). On `settingsSaved` nothing is sent by the
+   * interval schedule runs one interval from now and, on the first connect
+   * of the process only, Announce on Start may send 30 s later (1 h guard,
+   * checked again when the timer fires). On `settingsSaved` nothing is sent by the
    * restart itself and an armed interval tick is never moved earlier (see
    * {@link announceFirstTickAfterSaveMs}) (#6365). Cron schedules fire on
    * their own ticks either way.
@@ -104,6 +125,7 @@ export class AutoAnnounceService {
     const autoAnnounceEnabled = await databaseService.settings.getSettingForSource(sourceId, 'autoAnnounceEnabled');
     if (autoAnnounceEnabled !== 'true') {
       logger.debug('📢 Auto-announce is disabled');
+      if (reason === 'startup') this.decideStartAnnouncement('auto-announce is disabled');
       return;
     }
 
@@ -140,8 +162,10 @@ export class AutoAnnounceService {
     }
 
     // Another start (a connect and a save racing) may have armed one while
-    // this call was reading settings; replace it rather than orphan it.
-    this.stop();
+    // this call was reading settings; replace it rather than orphan it. A
+    // pending Announce on Start timer is left alone: a save neither sends
+    // one nor cancels one.
+    this.stopPeriodic();
     this.announceScheduler = new CronOrIntervalScheduler({
       label: `Meshtastic:${sourceId}`,
       mode,
@@ -165,6 +189,7 @@ export class AutoAnnounceService {
         logger.error(`❌ Invalid cron expression: ${mode.expression}`);
       }
       this.announceScheduler = null;
+      if (reason === 'startup') this.decideStartAnnouncement('the schedule is invalid');
       return;
     }
 
@@ -174,46 +199,94 @@ export class AutoAnnounceService {
     // source connecting, not to a restart of the schedule.
     if (reason !== 'startup') return;
 
-    // Check if announce-on-start is enabled (per-source; applies to both cron and interval modes)
-    const announceOnStart = await databaseService.settings.getSettingForSource(sourceId, 'autoAnnounceOnStart');
-    if (announceOnStart === 'true') {
-      // Check spam protection: don't send if announced within last hour
-      const lastAnnouncementTime = await databaseService.settings.getSettingForSource(sourceId, 'lastAnnouncementTime');
-      const now = Date.now();
-      const oneHour = 60 * 60 * 1000;
+    await this.armStartAnnouncement();
+  }
 
-      if (lastAnnouncementTime) {
-        const timeSinceLastAnnouncement = now - parseInt(lastAnnouncementTime);
-        if (timeSinceLastAnnouncement < oneHour) {
-          const minutesRemaining = Math.ceil((oneHour - timeSinceLastAnnouncement) / 60000);
-          logger.debug(`📢 Skipping startup announcement - last announcement was ${Math.floor(timeSinceLastAnnouncement / 60000)} minutes ago (spam protection: ${minutesRemaining} minutes remaining)`);
-        } else {
-          logger.debug('📢 Sending startup announcement');
-          // Delay startup announcement to allow reboot detection and ghost cleanup to complete
-          setTimeout(async () => {
-            if (this.mgr.isDeviceConnected()) {
-              try {
-                await this.sendAutoAnnouncement(true);
-              } catch (error) {
-                logger.error('❌ Error in startup announcement:', error);
-              }
-            }
-          }, 30000);
-        }
-      } else {
-        // No previous announcement, send one
-        logger.debug('📢 Sending first startup announcement');
-        // Delay startup announcement to allow reboot detection and ghost cleanup to complete
-        setTimeout(async () => {
-          if (this.mgr.isDeviceConnected()) {
-            try {
-              await this.sendAutoAnnouncement(true);
-            } catch (error) {
-              logger.error('❌ Error in startup announcement:', error);
-            }
-          }
-        }, 30000);
+  /**
+   * Announce on Start: at most one announcement per source per process start.
+   *
+   * A source's start announcement is decided once per process
+   * (`startAnnouncementDecided`): off at the first connect, blocked by the
+   * persisted 1 h guard, or the 30 s timer fired. A reconnect finds it decided
+   * and sends nothing. A disconnect inside the 30 s window clears the timer
+   * without deciding, so the next connect re-arms it; arming again replaces
+   * the pending timer, never adds a second one. The guard reads the persisted
+   * `lastAnnouncementTime` (a container restart inside the hour sends nothing)
+   * and is checked again, with the setting, when the timer fires.
+   */
+  private async armStartAnnouncement(): Promise<void> {
+    const sourceId = this.mgr.sourceId;
+    if (startAnnouncementDecided.has(sourceId)) {
+      logger.debug(`📢 No startup announcement for source ${sourceId}: already handled in this process (reconnects do not announce)`);
+      return;
+    }
+    const blocked = await this.startAnnouncementBlockedReason();
+    if (blocked) {
+      this.decideStartAnnouncement(blocked);
+      return;
+    }
+    this.clearStartTimer();
+    logger.debug('📢 Startup announcement in 30 s');
+    // Delay startup announcement to allow reboot detection and ghost cleanup to complete
+    this.startTimer = setTimeout(() => {
+      this.startTimer = null;
+      void this.fireStartAnnouncement();
+    }, START_ANNOUNCE_DELAY_MS);
+  }
+
+  private async fireStartAnnouncement(): Promise<void> {
+    const sourceId = this.mgr.sourceId;
+    if (startAnnouncementDecided.has(sourceId)) return;
+    if (!this.mgr.isDeviceConnected()) {
+      logger.debug('📢 Skipping startup announcement for now - not connected; the next connect re-arms it');
+      return;
+    }
+    startAnnouncementDecided.add(sourceId);
+    try {
+      const blocked = await this.startAnnouncementBlockedReason();
+      if (blocked) {
+        logger.debug(`📢 Skipping startup announcement - ${blocked}`);
+        return;
       }
+      await this.sendAutoAnnouncement(true);
+    } catch (error) {
+      logger.error('❌ Error in startup announcement:', error);
+    }
+  }
+
+  /** Why Announce on Start must not send now, or null when it may. */
+  private async startAnnouncementBlockedReason(): Promise<string | null> {
+    const sourceId = this.mgr.sourceId;
+    const settings = databaseService.settings;
+    if ((await settings.getSettingForSource(sourceId, 'autoAnnounceEnabled')) !== 'true') {
+      return 'auto-announce is disabled';
+    }
+    if ((await settings.getSettingForSource(sourceId, 'autoAnnounceOnStart')) !== 'true') {
+      return 'Announce on Start is off';
+    }
+    // Spam protection: don't send if announced within the last hour.
+    const lastAnnouncementTime = await settings.getSettingForSource(sourceId, 'lastAnnouncementTime');
+    if (lastAnnouncementTime) {
+      const timeSinceLastAnnouncement = Date.now() - parseInt(lastAnnouncementTime);
+      if (timeSinceLastAnnouncement < START_ANNOUNCE_GUARD_MS) {
+        const minutesRemaining = Math.ceil((START_ANNOUNCE_GUARD_MS - timeSinceLastAnnouncement) / 60000);
+        return `last announcement was ${Math.floor(timeSinceLastAnnouncement / 60000)} minutes ago (spam protection: ${minutesRemaining} minutes remaining)`;
+      }
+    }
+    return null;
+  }
+
+  /** Record that this process will send no start announcement for the source. */
+  private decideStartAnnouncement(why: string): void {
+    if (startAnnouncementDecided.has(this.mgr.sourceId)) return;
+    startAnnouncementDecided.add(this.mgr.sourceId);
+    logger.debug(`📢 Skipping startup announcement - ${why}`);
+  }
+
+  private clearStartTimer(): void {
+    if (this.startTimer) {
+      clearTimeout(this.startTimer);
+      this.startTimer = null;
     }
   }
 
@@ -238,11 +311,18 @@ export class AutoAnnounceService {
   }
 
   /**
-   * Disarm the scheduler, if armed. Idempotent — safe to call from both
-   * `disconnect()` and `userDisconnect()`. `startAnnounceScheduler()`
-   * re-arms on the next (re)connect via `handleConnected`.
+   * Disarm the scheduler, if armed, and any pending Announce on Start timer.
+   * Idempotent — safe to call from both `disconnect()` and `userDisconnect()`.
+   * `startAnnounceScheduler()` re-arms on the next (re)connect via
+   * `handleConnected`.
    */
   stop(): void {
+    this.clearStartTimer();
+    this.stopPeriodic();
+  }
+
+  /** Disarm the cron/interval scheduler only. */
+  private stopPeriodic(): void {
     if (this.announceScheduler) {
       this.announceScheduler.stop();
       this.announceScheduler = null;

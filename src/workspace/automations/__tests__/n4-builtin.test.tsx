@@ -65,7 +65,7 @@ describe('n4-builtin', () => {
     renderAutomations(PAGE);
     await loaded();
     fireEvent.click(screen.getByRole('switch', { name: 'Announce on Start' }));
-    expect(await screen.findByText(/^Saving sends nothing now; the next announcement follows the schedule\. Announce on Start sends only when MeshMonitor connects to the node, not on a save$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Saving sends nothing now; the next announcement follows the schedule\. Announce on Start sends only when MeshMonitor starts, not on a save$/)).toBeInTheDocument();
   });
 
   it('typing reads the preview once after today\'s debounce, never per keystroke, and sends nothing', async () => {
