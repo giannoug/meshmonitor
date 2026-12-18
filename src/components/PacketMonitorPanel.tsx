@@ -161,8 +161,9 @@ const PacketMonitorPanel: React.FC<PacketMonitorPanelProps> = ({ onClose, onNode
   const getMostLikelyRelayName = (relayNode: number | undefined | null, packetRssi: number | undefined | null): string | null =>
     mostLikelyRelayName(relayNode, packetRssi, nodes, directNeighborStats);
 
-  // Pop-out to new window
-  const handlePopout = () => openPacketMonitorPopout();
+  // Pop-out to new window, for this panel's source: the window's per-source
+  // packetmonitor:read check needs it (#6365).
+  const handlePopout = () => openPacketMonitorPopout(sourceId);
 
   if (!canView) {
     return (

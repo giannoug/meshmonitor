@@ -3,10 +3,11 @@
  *
  * The packet monitor panel works on the source it is shown for (#6365): the
  * relay guess reads that source's direct-neighbour RSSI, not every readable
- * source's.
+ * source's, and Pop out opens the window for that source, so its per-source
+ * permission check passes.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 const monitor = vi.hoisted(() => ({ sourceId: 'src-a' as string | null }));
 vi.mock('./usePacketMonitor', async (orig) => ({
@@ -28,12 +29,15 @@ vi.mock('../services/api', async (orig) => {
   actual.default.getDirectNeighborStats = vi.fn().mockResolvedValue({});
   return actual;
 });
+vi.mock('../utils/packetMonitorPopout', () => ({ openPacketMonitorPopout: vi.fn() }));
 
 import PacketMonitorPanel from './PacketMonitorPanel';
 import apiService from '../services/api';
+import { openPacketMonitorPopout } from '../utils/packetMonitorPopout';
 
 beforeEach(() => {
   vi.mocked(apiService.getDirectNeighborStats).mockClear();
+  vi.mocked(openPacketMonitorPopout).mockClear();
 });
 
 describe('PacketMonitorPanel on a source', () => {
@@ -43,9 +47,18 @@ describe('PacketMonitorPanel on a source', () => {
     expect(apiService.getDirectNeighborStats).toHaveBeenCalledWith(24, 'src-a');
   });
 
+  it("pops out the panel's own source", async () => {
+    monitor.sourceId = 'src-a';
+    await act(async () => { render(<PacketMonitorPanel onClose={vi.fn()} />); });
+    fireEvent.click(screen.getByRole('button', { name: 'packet_monitor.popout' }));
+    expect(openPacketMonitorPopout).toHaveBeenCalledWith('src-a');
+  });
+
   it('with no source (a legacy single-source view) keeps the unscoped calls', async () => {
     monitor.sourceId = null;
     await act(async () => { render(<PacketMonitorPanel onClose={vi.fn()} />); });
     expect(apiService.getDirectNeighborStats).toHaveBeenCalledWith(24, undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'packet_monitor.popout' }));
+    expect(openPacketMonitorPopout).toHaveBeenCalledWith(null);
   });
 });
