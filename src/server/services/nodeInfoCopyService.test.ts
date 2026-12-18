@@ -30,7 +30,7 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { findCopyCandidates, copyNodeInfo } from './nodeInfoCopyService.js';
+import { findCopyCandidates, copyNodeInfo, pushNodeInfoRequestForNode } from './nodeInfoCopyService.js';
 
 const makeNode = (overrides: Record<string, unknown> = {}) => ({
   nodeNum: 100,
@@ -201,5 +201,16 @@ describe('copyNodeInfo', () => {
     const result = await copyNodeInfo(100, 'src-B', 'src-A', true);
 
     expect(result.pushedToDevice).toBe(false);
+  });
+});
+
+describe('pushNodeInfoRequestForNode never throws', () => {
+  it('returns false when reading the node row fails, so a batch can go on', async () => {
+    const sendMock = vi.fn().mockResolvedValue(undefined);
+    h.getManagerMock.mockReturnValue({ sendNodeInfoRequest: sendMock });
+    h.getNodeMock.mockRejectedValue(new Error('database is locked'));
+
+    await expect(pushNodeInfoRequestForNode(100, 'src-A')).resolves.toBe(false);
+    expect(sendMock).not.toHaveBeenCalled();
   });
 });

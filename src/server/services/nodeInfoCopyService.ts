@@ -469,7 +469,14 @@ export async function pushNodeInfoRequestForNode(
   targetSourceId: string,
   origin: SendOrigin = 'automation',
 ): Promise<boolean> {
-  const targetNode = await databaseService.nodes.getNode(nodeNum, targetSourceId);
+  let targetNode: DbNode | null;
+  try {
+    targetNode = await databaseService.nodes.getNode(nodeNum, targetSourceId);
+  } catch (error) {
+    // A throw here would abort the rest of the caller's batch.
+    logger.error(`Failed to read node ${nodeNum} on source ${targetSourceId} for a NodeInfo push:`, error);
+    return false;
+  }
   if (!targetNode) return false;
   return pushNodeInfoToDevice(nodeNum, targetSourceId, targetNode, origin);
 }
