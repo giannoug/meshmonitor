@@ -9432,6 +9432,7 @@
   "workspace.reports.enrichment_sends": "Sends 1 NodeInfo request per row from the target device, on that node’s channel",
   "workspace.reports.enrichment_sends_all": "Fix all now ≈ {{count}} packets, 30 s apart, more with hops",
   "workspace.reports.enrichment_sends_later": "{{count}} more after that wait for Auto-Enrichment runs (when it is on with push) or are not sent",
+  "workspace.reports.enrichment_preview_row": "Preview the copy: {{name}}",
   "workspace.reports.packets_count": "Packets · {{count}}",
   "workspace.auth.subtitle": "Sign in to continue",
   "workspace.auth.reload": "Reload",
