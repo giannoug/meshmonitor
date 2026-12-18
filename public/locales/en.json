@@ -4036,6 +4036,7 @@
   "telemetry.purge_failed": "Failed to purge telemetry data. Please try again.",
   "telemetry.remove_favorite": "Remove from favorites",
   "telemetry.add_favorite": "Add to favorites",
+  "telemetry.favorite_graph": "Favorite {{name}}",
   "telemetry.more_options": "More options",
   "telemetry.purge_data": "Purge Data",
   "telemetry_outliers.menu_item": "Clean outliers…",
