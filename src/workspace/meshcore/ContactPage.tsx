@@ -78,6 +78,7 @@ import { shortMark } from './meshcoreLabels';
 import { useMeshCoreRuntime } from './runtime';
 import { useContactActions, type ContactActions } from './useContactActions';
 import styles from './ContactPage.module.css';
+import { needsPermission } from '../patterns/permissionNeeds';
 
 const TelemetryGraphs = lazy(() => import('../../components/TelemetryGraphs'));
 const SignalTrendBadge = lazy(() => import('../../components/SignalTrendBadge'));
@@ -132,7 +133,7 @@ export default function ContactPage({ publicKey, tab }: { publicKey: string; tab
   const isCompanion = (status?.deviceType ?? 0) === 1;
   const scope = { sourceId };
   const can = (resource: ResourceType) => hasPermission(resource, 'write', scope);
-  const needs = (resource: ResourceType) => (can(resource) ? undefined : t('workspace.node_menu.needs', { permission: `${resource}:write` }));
+  const needs = (resource: ResourceType) => (can(resource) ? undefined : needsPermission(t, resource));
   // Today's gates for what reaches the radio: the permission, a connected Companion, receive-only off.
   const sendReason = (resource: ResourceType) =>
     needs(resource) ??
