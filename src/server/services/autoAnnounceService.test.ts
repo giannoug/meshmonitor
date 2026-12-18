@@ -643,10 +643,13 @@ describe('AutoAnnounceService', () => {
       expect(sendSpy).toHaveBeenCalledTimes(2);
     });
 
+    // The last-announcement time is an offset from "now", computed inside the
+    // test (after the fake clock is installed), not when the table is built.
     it.each([
-      ['overdue', String(Date.now() - 8 * 60 * 60 * 1000)],
+      ['overdue', 8 * HOUR],
       ['never announced', null],
-    ])('interval mode, %s: the next announcement is one interval after the save', async (_label, last) => {
+    ])('interval mode, %s: the next announcement is one interval after the save', async (_label, agoMs) => {
+      const last = agoMs === null ? null : String(Date.now() - agoMs);
       stubSettings({ autoAnnounceIntervalHours: '6', autoAnnounceOnStart: 'true', lastAnnouncementTime: last });
       const svc = new AutoAnnounceService(makeFakeManager() as any);
       const sendSpy = vi.spyOn(svc, 'sendAutoAnnouncement').mockResolvedValue(undefined);
