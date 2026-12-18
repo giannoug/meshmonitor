@@ -136,6 +136,18 @@ export async function resolveKeyRepairSettings(
 }
 
 /**
+ * Whether Auto Key Management is on for one source, resolved exactly as
+ * {@link resolveKeyRepairSettings} resolves it (source row, else global row).
+ * The `{FEATURES}` token reads this so its 🔑 shows when key repair runs.
+ */
+export async function resolveKeyRepairEnabled(
+  db: ManagerSettingsDb,
+  sourceId: string
+): Promise<boolean> {
+  return (await resolveSourceSetting(db, sourceId, 'autoKeyManagementEnabled')) === 'true';
+}
+
+/**
  * Remote Admin Scanner interval for one source in minutes: the source's own
  * row, else 0 (off). No global fallback, on purpose: the scanner transmits,
  * and upgraded installs can still hold a legacy global interval (migration 050

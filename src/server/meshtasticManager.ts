@@ -52,7 +52,7 @@ import {
   GEOFENCE_WHILE_INSIDE_MINUTES,
   TIME_SYNC_MINUTES,
 } from './utils/schedulerInterval.js';
-import { resolveRemoteAdminScannerIntervalMinutes } from './applyManagerSettings.js';
+import { resolveKeyRepairEnabled, resolveRemoteAdminScannerIntervalMinutes } from './applyManagerSettings.js';
 import { transportColumnForPacket, classifyNodeTransport } from '../utils/nodeTransport.js';
 import { mqttConsentStamp } from './utils/mqttConsentCapture.js';
 import { segmentTransportMechanism } from '../utils/tracerouteTransport.js';
@@ -15439,9 +15439,8 @@ class MeshtasticManager implements ISourceManager {
         features.push('🏓');
       }
 
-      // Check auto-key management
-      const autoKeyManagementEnabled = await databaseService.settings.getSettingForSource(this.sourceId, 'autoKeyManagementEnabled');
-      if (autoKeyManagementEnabled === 'true') {
+      // Check auto-key management (source row, else global, as key repair resolves it)
+      if (await resolveKeyRepairEnabled(databaseService, this.sourceId)) {
         features.push('🔑');
       }
 
@@ -15654,9 +15653,8 @@ class MeshtasticManager implements ISourceManager {
         features.push('🏓');
       }
 
-      // Check auto-key management
-      const autoKeyManagementEnabled = await databaseService.settings.getSettingForSource(this.sourceId, 'autoKeyManagementEnabled');
-      if (autoKeyManagementEnabled === 'true') {
+      // Check auto-key management (source row, else global, as key repair resolves it)
+      if (await resolveKeyRepairEnabled(databaseService, this.sourceId)) {
         features.push('🔑');
       }
 
