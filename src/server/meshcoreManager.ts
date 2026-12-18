@@ -15335,10 +15335,12 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    * the source has the feature disabled, so the settings route calls this after
    * every save to pick up a new interval / home / threshold immediately — the
    * same contract the Meshtastic and MQTT sources already use on save. A save
-   * never brings a run forward: the next one stays at last run + interval (#6365).
+   * never brings a run forward: the next one stays at last run + interval,
+   * except a save that turned the feature on (`justEnabled`), which runs 2
+   * minutes later (#6365).
    */
-  async restartDistanceDeleteScheduler(): Promise<void> {
-    await this.distanceDeleteScheduler.start('settingsSaved');
+  async restartDistanceDeleteScheduler(opts: { justEnabled?: boolean } = {}): Promise<void> {
+    await this.distanceDeleteScheduler.start(opts.justEnabled ? 'enabled' : 'settingsSaved');
   }
 
   /** Whether an auto-delete-by-distance run is scheduled on this source. */

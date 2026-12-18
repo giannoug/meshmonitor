@@ -315,12 +315,18 @@ router.post(
       const sourceId = (req.params as { id?: string }).id!;
       const parsed = parseDistanceDeleteUpdate(req.body);
       if (!parsed.ok) return fail(res, 400, parsed.code, parsed.message);
+      // Off-to-on (#6365): read the stored flag before the write. A payload
+      // without the flag cannot turn it on.
+      const turnsOn = parsed.updates.some(([key, value]) => key === 'autoDeleteByDistanceEnabled' && value === 'true');
+      const justEnabled = turnsOn
+        && (await databaseService.settings.getSettingForSource(sourceId, 'autoDeleteByDistanceEnabled')) !== 'true';
       for (const [key, value] of parsed.updates) {
         await databaseService.settings.setSourceSetting(sourceId, key, value);
       }
       // Re-arm the per-source scheduler so a new interval/home/threshold applies
-      // now rather than after a restart (#3900 cache + #6224).
-      await managerFor(req, res).restartDistanceDeleteScheduler();
+      // now rather than after a restart (#3900 cache + #6224). Turning it on
+      // runs 2 minutes later; any other save never brings a run forward.
+      await managerFor(req, res).restartDistanceDeleteScheduler({ justEnabled });
       const settings = await readDistanceDeleteSettings(sourceId);
       ok(res, { settings });
     } catch (error) {

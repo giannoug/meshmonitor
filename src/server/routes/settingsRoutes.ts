@@ -227,7 +227,9 @@ export interface SettingsCallbacks {
   setNoIndexEnabled?: (enabled: boolean) => void;
   // Per-source (#3901): the scheduler reads the source's own interval, so no
   // intervalHours arg. A null sourceId is a no-op (no global scheduler).
-  restartAutoDeleteByDistanceService?: (sourceId?: string | null) => void;
+  // `justEnabled`: this save turned the feature on (off to on, from the stored
+  // value read before the write), so it runs 2 minutes later (#6365).
+  restartAutoDeleteByDistanceService?: (sourceId?: string | null, opts?: { justEnabled?: boolean }) => void;
   stopAutoDeleteByDistanceService?: (sourceId?: string | null) => void;
   // MeshCore receive-only (#4547): the manager caches the flag for sync,
   // DB-free guards, so a scoped save must push the new value immediately
@@ -1421,6 +1423,12 @@ router.post('/', requirePermission('settings', 'write', { sourceIdFrom: 'query' 
 
     // Save to database
     if (sourceId) {
+      // Auto-delete-by-distance off-to-on (#6365): read the stored flag before
+      // the write. A payload without the flag cannot turn it on.
+      const distanceDeleteWasEnabled = 'autoDeleteByDistanceEnabled' in filteredSettings
+        ? (await databaseService.settings.getSettingForSource(sourceId, 'autoDeleteByDistanceEnabled')) === 'true'
+        : true;
+
       // Per-source: store with source: prefix
       await databaseService.settings.setSourceSettings(sourceId, filteredSettings);
 
@@ -1494,7 +1502,7 @@ router.post('/', requirePermission('settings', 'write', { sourceIdFrom: 'query' 
         // changed a sibling key without touching the enabled flag.
         const enabled = await databaseService.settings.getSettingForSource(sourceId, 'autoDeleteByDistanceEnabled');
         if (enabled === 'true') {
-          callbacks.restartAutoDeleteByDistanceService?.(sourceId);
+          callbacks.restartAutoDeleteByDistanceService?.(sourceId, { justEnabled: !distanceDeleteWasEnabled });
           logger.debug(`✅ Auto-delete-by-distance scheduler restarted (source: ${sourceId})`);
         } else {
           callbacks.stopAutoDeleteByDistanceService?.(sourceId);

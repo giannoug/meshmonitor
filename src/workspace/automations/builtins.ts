@@ -816,7 +816,7 @@ export function builtinTable(t: TFunction, ctx: MeshtasticCtx): MeshtasticBuilti
         distance: Math.round(toUnit(n(v, 'autoDeleteByDistanceThresholdKm'))), unit: miles ? 'mi' : 'km', hours: n(v, 'autoDeleteByDistanceIntervalHours'),
       }),
       sends: sends('auto-delete-by-distance'),
-      // distanceDeleteScheduler places the next run from the persisted last run; a save never brings one forward (#6365).
+      // distanceDeleteScheduler places the next run from the persisted last run; a save never brings one forward, except one that turns it on (one run 2 min later) (#6365).
       saveEffect: (v) => (b(v, 'autoDeleteByDistanceEnabled') ? t('workspace.automations.save.distance_next') : nothing()),
       fields: () => [
         { kind: 'number', key: 'autoDeleteByDistanceLat', label: t('automation.distance_delete.latitude'), nullable: true, min: -90, max: 90 },

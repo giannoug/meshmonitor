@@ -76,9 +76,27 @@ describe('meshcoreAutomationRoutes — automation parity (#6224)', () => {
       enabled: true, intervalHours: 12, thresholdKm: 50, lat: 30, lon: -97, action: 'ignore',
     });
     expect(manager.restartDistanceDeleteScheduler).toHaveBeenCalledTimes(1);
+    // Off (never set) to on: the scheduler runs 2 minutes later (#6365).
+    expect(manager.restartDistanceDeleteScheduler).toHaveBeenCalledWith({ justEnabled: true });
     expect(await databaseService.settings.getSettingForSource(harness.sourceA, 'autoDeleteByDistanceEnabled')).toBe('true');
     // Source B untouched.
     expect(await databaseService.settings.getSettingForSource(harness.sourceB, 'autoDeleteByDistanceEnabled')).not.toBe('true');
+  });
+
+  it('a save that keeps it on, or omits the flag, is not just enabled (#6365)', async () => {
+    const agent = await harness.loginAs(harness.limited);
+    await agent.post(`${base(harness.sourceA)}/auto-delete-distance`).send({ enabled: true });
+    manager.restartDistanceDeleteScheduler.mockClear();
+
+    await agent.post(`${base(harness.sourceA)}/auto-delete-distance`).send({ enabled: true, thresholdKm: 80 });
+    await agent.post(`${base(harness.sourceA)}/auto-delete-distance`).send({ thresholdKm: 90 });
+    expect(manager.restartDistanceDeleteScheduler).toHaveBeenNthCalledWith(1, { justEnabled: false });
+    expect(manager.restartDistanceDeleteScheduler).toHaveBeenNthCalledWith(2, { justEnabled: false });
+
+    // Off, then on again: just enabled.
+    await agent.post(`${base(harness.sourceA)}/auto-delete-distance`).send({ enabled: false });
+    await agent.post(`${base(harness.sourceA)}/auto-delete-distance`).send({ enabled: true });
+    expect(manager.restartDistanceDeleteScheduler).toHaveBeenNthCalledWith(4, { justEnabled: true });
   });
 
   it('clears the home coordinate when lat/lon are blank', async () => {

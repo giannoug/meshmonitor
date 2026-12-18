@@ -791,8 +791,59 @@ describe('settingsRoutes', () => {
         'mqtt-broker-1',
         expect.objectContaining({ autoDeleteByDistanceEnabled: 'true' }),
       );
-      expect(restartSpy).toHaveBeenCalledWith('mqtt-broker-1');
+      // It was already on (the stored value read before the write is 'true').
+      expect(restartSpy).toHaveBeenCalledWith('mqtt-broker-1', { justEnabled: false });
       expect(stopSpy).not.toHaveBeenCalled();
+    });
+
+    /** Stored enabled flag that the mocked setSourceSettings really writes. */
+    function storeEnabled(initial: string | null) {
+      let stored = initial;
+      const mockDb = databaseService as any;
+      mockDb.settings.getSettingForSource.mockImplementation(async (_id: string, key: string) =>
+        key === 'autoDeleteByDistanceEnabled' ? stored : null);
+      mockDb.settings.setSourceSettings.mockImplementation(async (_id: string, values: Record<string, string>) => {
+        if ('autoDeleteByDistanceEnabled' in values) stored = values.autoDeleteByDistanceEnabled;
+      });
+    }
+
+    it('flags an off-to-on save as just enabled, read from the stored setting (#6365)', async () => {
+      storeEnabled('false');
+      const app = createApp(adminUser);
+
+      const res = await request(app)
+        .post('/api/settings?sourceId=mqtt-broker-1')
+        .send({ autoDeleteByDistanceEnabled: 'true' });
+
+      expect(res.status).toBe(200);
+      expect(restartSpy).toHaveBeenCalledWith('mqtt-broker-1', { justEnabled: true });
+    });
+
+    it('flags a first-ever enable (no stored value) as just enabled (#6365)', async () => {
+      storeEnabled(null);
+      const app = createApp(adminUser);
+
+      await request(app)
+        .post('/api/settings?sourceId=mqtt-broker-1')
+        .send({ autoDeleteByDistanceEnabled: 'true', autoDeleteByDistanceIntervalHours: '12' });
+
+      expect(restartSpy).toHaveBeenCalledWith('mqtt-broker-1', { justEnabled: true });
+    });
+
+    it('a save that keeps it on, or omits the flag, is not just enabled (#6365)', async () => {
+      storeEnabled('true');
+      const app = createApp(adminUser);
+
+      await request(app)
+        .post('/api/settings?sourceId=mqtt-broker-1')
+        .send({ autoDeleteByDistanceEnabled: 'true', autoDeleteByDistanceThresholdKm: '80' });
+      await request(app)
+        .post('/api/settings?sourceId=mqtt-broker-1')
+        .send({ autoDeleteByDistanceThresholdKm: '90' });
+
+      expect(restartSpy).toHaveBeenCalledTimes(2);
+      expect(restartSpy).toHaveBeenNthCalledWith(1, 'mqtt-broker-1', { justEnabled: false });
+      expect(restartSpy).toHaveBeenNthCalledWith(2, 'mqtt-broker-1', { justEnabled: false });
     });
 
     it('stops the per-source scheduler when distance settings are saved with the feature disabled', async () => {
