@@ -150,6 +150,35 @@ describe('6-07-nodeinfo-enrichment', () => {
     expect(toast).not.toHaveTextContent('waiting in the Auto-Enrichment queue');
   });
 
+  // Classic has the same check (NodeInfoEnrichmentReport.test.tsx).
+  it('when the pushes could not be scheduled, says the fields were copied but nothing was sent', async () => {
+    const apply = vi.fn((_url: URL, init?: RequestInit) => {
+      const items = (JSON.parse(String(init?.body)) as { items: unknown[] }).items;
+      return {
+        success: true,
+        data: {
+          applied: items.map((i) => ({ ...(i as object), copiedFields: ['hwModel'], pushedToDevice: false })),
+          totalFieldsCopied: items.length,
+          pushesSentNow: 0,
+          pushesQueued: 0,
+          pushesDropped: 0,
+          pushesNotSent: items.length,
+          pushError: 'PUSH_SCHEDULING_FAILED',
+        },
+      };
+    });
+    renderReports(ROUTE, { fixtures: { 'POST /api/nodes/enrichment/apply': apply } });
+    await screen.findByText('Glyfada Beach');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Also push to device NodeDB' }));
+    const row = screen.getByText('Glyfada Beach').closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: 'Fix' }));
+    expect(
+      await screen.findByText('The fields were copied, but the NodeInfo requests could not be scheduled, so none were sent. Check the server log.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Copied 1 field(s) across 1 target(s)')).toBeInTheDocument();
+    expect(screen.queryByText(/going out now/)).toBeNull();
+  });
+
   it('a row’s Fix posts that row only, with push off by default', async () => {
     const apply = applied();
     renderReports(ROUTE, { fixtures: { 'POST /api/nodes/enrichment/apply': apply } });
