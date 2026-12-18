@@ -1632,6 +1632,40 @@ function runNotificationsTests(getBackend: () => TestBackend) {
       expect(await repo.markDMMessagesAsRead('!local', '!remote', 1)).toBe(2);
     });
   });
+
+  // #6365: "mark all DMs read" on one source must not mark another source's
+  // DMs read, even when both sources share the same local node id. Same rule
+  // as markDMMessagesAsRead: no sourceId means every source.
+  describe('markAllDMMessagesAsRead source scope', () => {
+    async function seedTwoSources(backend: TestBackend, prefix: string) {
+      await backend.exec(insertUserSql(backend, 1, 'testuser'));
+      await backend.exec(insertMessageWithSourceSql(backend, `${prefix}-a-1`, -1, 1, 1000, 'source-a', '!peer1', '!local'));
+      await backend.exec(insertMessageWithSourceSql(backend, `${prefix}-a-2`, -1, 1, 2000, 'source-a', '!local', '!peer2'));
+      await backend.exec(insertMessageWithSourceSql(backend, `${prefix}-b-1`, -1, 1, 3000, 'source-b', '!peer1', '!local'));
+      await backend.exec(insertMessageWithSourceSql(backend, `${prefix}-b-2`, -1, 1, 4000, 'source-b', '!peer3', '!local'));
+    }
+
+    it('with a sourceId, marks only that source\'s DMs', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      await seedTwoSources(backend, 'all');
+
+      expect(await repo.markAllDMMessagesAsRead('!local', 1, 'source-a')).toBe(2);
+      // Nothing on source-a is left; source-b's DMs are all still unread.
+      expect(await repo.markAllDMMessagesAsRead('!local', 1, 'source-a')).toBe(0);
+      expect(await repo.getUnreadDMCountAsync('!local', '!peer1', 1, 'source-b')).toBe(1);
+      expect(await repo.getUnreadDMCountAsync('!local', '!peer3', 1, 'source-b')).toBe(1);
+      expect(await repo.markAllDMMessagesAsRead('!local', 1, 'source-b')).toBe(2);
+    });
+
+    it('without sourceId, marks the local node\'s DMs on every source (legacy behaviour)', async () => {
+      const backend = getBackend();
+      if (!backend.available) { console.log(`⚠ Skipped: ${backend.skipReason}`); return; }
+      await seedTwoSources(backend, 'allx');
+
+      expect(await repo.markAllDMMessagesAsRead('!local', 1)).toBe(4);
+    });
+  });
 }
 
 // --- SQLite Backend ---

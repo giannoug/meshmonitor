@@ -1071,7 +1071,9 @@ router.post('/mark-read', optionalAuth(), async (req, res) => {
         if (isNonMeshtasticSource(markReadSourceId)) return res.json({ marked: 0 });
         return res.status(500).json({ error: 'Local node not connected' });
       }
-      markedCount = await databaseService.markAllDMMessagesAsReadAsync(localNodeInfo.nodeId, userId);
+      // Scoped to the request's source: another source can share this local
+      // node id, and the caller may not read it (#6365).
+      markedCount = await databaseService.markAllDMMessagesAsReadAsync(localNodeInfo.nodeId, userId, markReadScope);
     } else if (dmConversation) {
       // Mark all DMs with a node as read (permission already checked above)
       const localNodeInfo = markReadManager?.getLocalNodeInfo() ?? null;

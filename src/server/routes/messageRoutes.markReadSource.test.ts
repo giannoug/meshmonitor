@@ -170,6 +170,29 @@ describe('POST /api/messages/mark-read sourceId scoping', () => {
     expect(after[harness.sourceB]).toEqual({ directMessages: 1 });
   });
 
+  // Two sources with the same local node id: "mark all DMs read" on A must
+  // leave B's DMs unread (#6365).
+  it('allDMs on source A leaves source B unread when both share a local node id', async () => {
+    localBySource[harness.sourceB] = LOCAL_A;
+    nodesBySource[harness.sourceB].push({ nodeNum: PEER_A.nodeNum, user: { id: PEER_A.nodeId }, channel: 0 });
+    for (const n of [LOCAL_A, PEER_A]) await seedNode(harness.sourceB, n);
+    await seedDm(harness.sourceB, PEER_A, LOCAL_A, 3002);
+    // Rows other tests left in the shared DB can add to either count, so
+    // compare against the counts read here rather than fixed numbers.
+    const before = await unread();
+    expect(before[harness.sourceA]?.directMessages).toBeGreaterThan(0);
+    expect(before[harness.sourceB]?.directMessages).toBeGreaterThan(0);
+
+    const agent = await harness.loginAs(harness.admin);
+    const res = await agent.post('/mark-read').send({ allDMs: true, sourceId: harness.sourceA });
+    expect(res.status).toBe(200);
+    expect(res.body.marked).toBeGreaterThan(0);
+
+    const after = await unread();
+    expect(after[harness.sourceA]).toBeUndefined();
+    expect(after[harness.sourceB]).toEqual(before[harness.sourceB]);
+  });
+
   // Every DM mark-read is gated on messages:read, whatever shape the body has.
   it.each([
     ['nodeId alone', () => ({ nodeId: PEER_A.nodeId })],
