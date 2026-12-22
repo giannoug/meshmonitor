@@ -109,7 +109,6 @@ function makeManager() {
   a.refreshContacts = vi.fn().mockResolvedValue(undefined);
   a.startVirtualNodeServer = vi.fn().mockResolvedValue(undefined);
   a.startObserver = vi.fn().mockResolvedValue(undefined);
-  a.startAutoAnnounce = vi.fn().mockResolvedValue(undefined);
   a.startTimerTriggers = vi.fn().mockResolvedValue(undefined);
   a.applyDefaultPathHashSize = vi.fn().mockResolvedValue(undefined);
   a.distanceDeleteScheduler = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn() };
@@ -144,6 +143,7 @@ describe('Repeater serial link health (#5563)', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(databaseService.settings, 'setSourceSetting').mockResolvedValue(undefined);
     fake.ports.length = 0;
     fake.device.alive = true;
     fake.device.replies = { ...HEALTHY_REPLIES };

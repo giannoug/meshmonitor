@@ -43,8 +43,8 @@ import { compileResponderTriggerRe2, matchCompiledResponderTrigger } from './uti
 import { resolveResponderSyntax, substituteResponderParams, type CompiledResponderTrigger, type ResponderSyntax } from '../utils/responderTrigger.js';
 import { resolveAutoAckPreSendDelaySeconds, clampPreSendDelaySeconds } from './autoAckDelay.js';
 import { scheduleCron, validateCron, type CronJob } from './utils/cronScheduler.js';
-import { CronOrIntervalScheduler, type ScheduleMode } from './services/cronOrIntervalScheduler.js';
-import { announceFirstTickAfterSaveMs, type AnnounceStartReason } from './services/autoAnnounceService.js';
+import type { ScheduleMode } from './services/cronOrIntervalScheduler.js';
+import { AnnounceSchedule, type AnnounceStartReason } from './services/announceSchedule.js';
 import { replaceMeshCoreAnnounceTokens } from './utils/meshcoreAnnounceTokens.js';
 import { runScript, type RunScriptResult } from './utils/scriptRunner.js';
 import { scrubScriptSecrets } from './utils/scriptSecretsSnapshot.js';
@@ -2083,13 +2083,24 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   /** #6748: recent skipped automatic floods, for the last-24 h counters. In memory. */
   private autoFloodSkips: Array<{ t: number; reason: AutoFloodSkipReason }> = [];
 
-  // Auto-announce scheduler state. announceScheduler holds the recurring
-  // trigger (cron or interval) via the shared CronOrIntervalScheduler
-  // primitive. lastRunAt is exposed to the UI so operators can confirm the
-  // scheduler is actually firing. autoAnnounceAdvertTimer is separate: it is
-  // the one-shot delay for the follow-up advert burst and is NOT owned by
-  // the scheduler primitive.
-  private announceScheduler: CronOrIntervalScheduler | null = null;
+  // Auto-announce state. When announcements go out is AnnounceSchedule's, as
+  // for Meshtastic. lastRunAt is exposed to the UI so operators can confirm
+  // the schedule is actually firing. autoAnnounceAdvertTimer is separate: it
+  // is the one-shot delay for the follow-up advert burst.
+  private readonly announceSchedule = new AnnounceSchedule({
+    label: 'MeshCore',
+    sourceId: () => this.sourceId,
+    keys: {
+      enabled: 'meshcoreAutoAnnounceEnabled',
+      onStart: 'meshcoreAutoAnnounceOnStart',
+      lastAt: 'meshcoreAutoAnnounceLastRunAt',
+    },
+    // So the device-side AppStart settles before chat goes out.
+    onStartDelayMs: 2500,
+    readMode: () => this.readAnnounceMode(),
+    canSend: () => this.connected,
+    send: (trigger) => this.runAutoAnnounceCycle(trigger),
+  });
   private autoAnnounceLastRunAt: number = 0;
   private autoAnnounceAdvertTimer: NodeJS.Timeout | null = null;
 
@@ -2100,6 +2111,8 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   // a process restart and the UI can show "ran 5m ago" reliably.
   private timerTriggerCrons: Map<string, CronJob> = new Map();
   private timerTriggerIntervals: Map<string, NodeJS.Timeout> = new Map();
+  /** Bumped by every timer-trigger start and stop, so an overtaken start arms nothing (#6365). */
+  private timerTriggerGeneration = 0;
 
   // Per-trigger × per-sender cooldown for the auto-responder. Key is
   // `${triggerId}:${pubkeyPrefix}` so two triggers can each answer the
@@ -2111,8 +2124,6 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   // doesn't burn airtime if they spam the trigger phrase.
   private autoAckCooldowns: Map<string, number> = new Map();
 
-  /** Bumped by every timer-trigger start and stop, so an overtaken start arms nothing (#6365). */
-  private timerTriggerGeneration = 0;
   // Auto Ping (#5953): `ping N` DM sessions, Companion sources only. In
   // memory on purpose: a restart ends every session and never resumes one.
   private readonly autoPing: MeshCoreAutoPingController;
@@ -2410,21 +2421,9 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       // the device link.
       await this.startObserver();
 
-      // Start auto-announce scheduler. Fires once now if announceOnStart is set.
-      this.startAutoAnnounce().then(async () => {
-        const onStart = (await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceOnStart')) === 'true';
-        const enabled = (await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceEnabled')) === 'true';
-        if (onStart && enabled && linkRecovery) {
-          // A recovered serial link is not a start: no advert per flap (#5563).
-          logger.info(`[MeshCore:${this.sourceId}] Link recovered; skipping the on-start announce`);
-        } else if (onStart && enabled) {
-          // Small delay so the device-side AppStart settles before chat goes out.
-          setTimeout(() => {
-            void this.runAutoAnnounceCycle('on_start').catch((err: Error) =>
-              logger.warn(`[MeshCore:${this.sourceId}] on-start announce failed: ${err.message}`));
-          }, 2500);
-        }
-      }).catch(err =>
+      // Start auto-announce, with Announce on Start if it is on. A recovered
+      // serial link is not a start: no announcement per flap (#5563).
+      this.startAutoAnnounce('startup', { onStart: !linkRecovery }).catch(err =>
         logger.warn(`[MeshCore:${this.sourceId}] Failed to start auto-announce: ${(err as Error).message}`),
       );
 
@@ -14374,6 +14373,9 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     this.stopHeartbeat();
     this.autoPing.clearAll();
     this.cancelPendingAutoWelcomes();
+    // The next connect arms it again. A pending advert burst is kept: it
+    // checks the link itself.
+    this.announceSchedule.stop();
     await this.stopObserver();
     await this.stopVirtualNodeServer();
     // Release the dead backend. Without this `nativeBackend` keeps pointing at a
@@ -14405,8 +14407,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
     // Auto Ping sessions (#5953) end with the link; see disconnect().
     this.autoPing.clearAll();
-    // Auto Welcomes waiting out their delay end with the link too.
+    // Auto Welcomes waiting out their delay end with the link too, and so does
+    // a pending Announce on Start. A pending advert burst is kept (#6365).
     this.cancelPendingAutoWelcomes();
+    this.announceSchedule.stop();
 
     // Stop the Analyzer Observer publisher first (#4457 Phase 2) — same
     // rationale as the VN server below: it shouldn't keep publishing (or hold
@@ -14510,83 +14514,35 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   }
 
   /**
-   * (Re)start the auto-announce scheduler based on the current settings
-   * for this source. Always stops first so a settings change re-arms
-   * the timer cleanly. Safe to call when not yet connected — the runner
-   * is a no-op until `connected` is true.
-   *
-   * `startup` (the source connecting) arms an interval schedule one interval
-   * from now. `settingsSaved` sends nothing and places the next interval tick
-   * the way the Meshtastic scheduler does ({@link announceFirstTickAfterSaveMs}):
-   * an armed tick is kept rather than restarted from the save, and is never
-   * earlier than the persisted last run + interval (#6365).
+   * (Re)arm auto-announce from this source's settings. `startup` is the source
+   * connecting: the next interval announcement is the last one + interval, and
+   * Announce on Start may send. `settingsSaved` sends nothing. The timing
+   * rules are in {@link AnnounceSchedule} (#6365).
    */
-  async startAutoAnnounce(reason: AnnounceStartReason = 'startup'): Promise<void> {
-    // The interval tick armed now, if any: a save must not move it earlier.
-    const armedNextTickAt = this.announceScheduler?.nextTickAt ?? null;
-    // stopAutoAnnounce clears both the scheduler and the advert timer.
-    this.stopAutoAnnounce();
+  startAutoAnnounce(reason: AnnounceStartReason = 'startup', opts?: { onStart?: boolean }): Promise<void> {
+    return this.announceSchedule.start(reason, opts);
+  }
 
-    const enabledRaw = await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceEnabled');
-    if (enabledRaw !== 'true') {
-      logger.debug(`[MeshCore:${this.sourceId}] Auto-announce disabled`);
-      return;
+  private async readAnnounceMode(): Promise<ScheduleMode> {
+    const read = (key: string) => databaseService.settings.getSettingForSource(this.sourceId, key);
+    if ((await read('meshcoreAutoAnnounceUseSchedule')) === 'true') {
+      return { kind: 'cron', expression: (await read('meshcoreAutoAnnounceSchedule')) || '0 */6 * * *' };
     }
-
-    const useScheduleRaw = (await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceUseSchedule')) === 'true';
-    const schedule = (await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceSchedule')) || '0 */6 * * *';
-    const intervalHoursRaw = await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceIntervalHours');
     const intervalHours = clampIntervalSetting(
-      parseInt(intervalHoursRaw || '6', 10) || 6,
+      parseInt((await read('meshcoreAutoAnnounceIntervalHours')) || '6', 10) || 6,
       MESHCORE_AUTO_ANNOUNCE_HOURS,
       `[MeshCore:${this.sourceId}] meshcoreAutoAnnounceIntervalHours`,
     );
-
-    let mode: ScheduleMode;
-    if (useScheduleRaw) {
-      mode = { kind: 'cron', expression: schedule };
-    } else {
-      const periodMs = intervalHours * 60 * 60 * 1000;
-      mode = { kind: 'interval', intervalMs: periodMs };
-      if (reason === 'settingsSaved') {
-        const lastStr = await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceLastRunAt');
-        const lastNum = Number(lastStr);
-        const lastAt = lastStr && Number.isFinite(lastNum) && lastNum > 0 ? lastNum : null;
-        mode.firstTickDelayMs = announceFirstTickAfterSaveMs(armedNextTickAt, lastAt, periodMs, Date.now());
-      }
-    }
-
-    this.announceScheduler = new CronOrIntervalScheduler({
-      label: `MeshCore:${this.sourceId}`,
-      mode,
-      onTick: () => {
-        void this.runAutoAnnounceCycle(useScheduleRaw ? 'cron' : 'interval');
-      },
-    });
-
-    if (!this.announceScheduler.start()) {
-      // cron expression was invalid; warning already logged by the scheduler
-      logger.warn(`[MeshCore:${this.sourceId}] Auto-announce: invalid cron expression "${schedule}", not scheduling`);
-      this.announceScheduler = null;
-      return;
-    }
-
-    if (useScheduleRaw) {
-      logger.info(`[MeshCore:${this.sourceId}] Auto-announce: cron scheduled (${schedule})`);
-    } else {
-      const firstTick = mode.kind === 'interval' && mode.firstTickDelayMs !== undefined
-        ? `, next in ${Math.round(mode.firstTickDelayMs / 60_000)} min (${reason})`
-        : '';
-      logger.info(`[MeshCore:${this.sourceId}] Auto-announce: interval scheduled every ${intervalHours}h${firstTick}`);
-    }
+    return { kind: 'interval', intervalMs: intervalHours * 60 * 60 * 1000 };
   }
 
-  /** Cancel the announce scheduler and any pending advert timer. Idempotent. */
+  /**
+   * The source disconnected: disarm the schedule and drop a pending advert
+   * burst. A save re-arms the schedule without this, so it keeps the advert.
+   * Idempotent.
+   */
   stopAutoAnnounce(): void {
-    if (this.announceScheduler) {
-      this.announceScheduler.stop();
-      this.announceScheduler = null;
-    }
+    this.announceSchedule.stop();
     if (this.autoAnnounceAdvertTimer) {
       clearTimeout(this.autoAnnounceAdvertTimer);
       this.autoAnnounceAdvertTimer = null;
@@ -14674,10 +14630,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       this.autoAnnounceAdvertTimer = setTimeout(() => {
         this.autoAnnounceAdvertTimer = null;
         // Receive-only (#4547): first statement in this callback, before the
-    const generation = this.timerTriggerGeneration;
         // guarded sendAdvert() primitive — the flag can flip during the delay.
-    // A newer start (a connect and a save overlapping) or a stop took over.
-    if (generation !== this.timerTriggerGeneration) return;
         if (!this.canTransmit()) {
           logger.debug(`⏭️ [MeshCore:${this.sourceId}] Auto-announce advert burst: Skipping - receive-only mode`);
           return;
@@ -14697,10 +14650,9 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   }
 
   /** Read-only view for the route handler / UI. */
-    this.timerTriggerGeneration++;
   getAutoAnnounceStatus(): { enabled: boolean; lastRunAt: number } {
     return {
-      enabled: this.announceScheduler?.running ?? false,
+      enabled: this.announceSchedule.running,
       lastRunAt: this.autoAnnounceLastRunAt,
     };
   }
@@ -14722,7 +14674,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
    */
   async startTimerTriggers(): Promise<void> {
     this.stopTimerTriggers();
+    const generation = this.timerTriggerGeneration;
     const raw = (await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreTimerTriggers')) || '[]';
+    // A newer start (a connect and a save overlapping) or a stop took over.
+    if (generation !== this.timerTriggerGeneration) return;
     let triggers: MeshCoreTimerTrigger[] = [];
     try {
       const parsed = JSON.parse(raw);
@@ -14742,6 +14697,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
   /** Cancel every timer trigger, including one a start is still about to arm. */
   stopTimerTriggers(): void {
+    this.timerTriggerGeneration++;
     for (const job of this.timerTriggerCrons.values()) {
       try { job.stop(); } catch { /* ignore */ }
     }

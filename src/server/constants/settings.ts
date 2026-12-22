@@ -912,6 +912,9 @@ export const PER_SOURCE_SETTINGS_KEYS = [
   // that list is deliberately frozen history and must not be edited (#4419).
   'geofenceTriggers',
   'lastAnnouncementTime',
+  // Server-managed time of the next interval announcement (epoch ms), written
+  // ONLY by announceSchedule.ts — see PER_SOURCE_KEYS_NOT_POSTABLE.
+  'autoAnnounceNextAt',
   'localNodeNum',
   'localStatsIntervalMinutes',
   'timerTriggers',
@@ -1221,6 +1224,7 @@ export const PER_SOURCE_KEYS_NOT_POSTABLE = new Set<string>([
   // ── Server-managed bookkeeping, never user-set ──────────────────────────
   'autoFavoriteNodes',      // favoritesService.ts:301,342,419; nodesRoutes.ts:443,569
   'lastAnnouncementTime',   // announceRoutes.ts:15,17; autoAnnounceService.ts:242,244
+  'autoAnnounceNextAt',     // announceSchedule.ts setPlan (#6365; both protocols; persisted next interval announcement, so a restart or save cannot re-arm it)
   'localNodeNum',           // meshtasticManager.ts:4688,4748
   'transportTrafficCheckpoint', // transportTrafficService.ts checkpointAll/restoreAndRecover (#5101 P3 WP3)
   'meshcoreLastFloodAdvertAt', // meshcoreManager.ts recordFloodAdvert (automated flood-advert floor)

@@ -182,7 +182,8 @@ import {
 } from '../utils/coverage.js';
 import { CoverageReceiverPositionCache } from './utils/coverageReceiverPositionCache.js';
 import { NodeDbMaintenanceService } from './services/nodeDbMaintenanceService.js';
-import { AutoAnnounceService, type AnnounceStartReason } from './services/autoAnnounceService.js';
+import { AutoAnnounceService } from './services/autoAnnounceService.js';
+import type { AnnounceStartReason } from './services/announceSchedule.js';
 import { ReliablePkiTracker, resolveReliablePkiMode } from './services/reliablePki.js';
 import { channelEncryptToRadio, resolveChannelKey, type RadioChannel } from './utils/channelEncryption.js';
 import { AdminTransactionService } from './services/adminTransactionService.js';
@@ -1214,9 +1215,9 @@ class MeshtasticManager implements ISourceManager {
   private autoFavoriteSweepInterval: NodeJS.Timeout | null = null;
   private localStatsIntervalMinutes: number = 15;  // Default 15 minutes
   private timerCronJobs: Map<string, CronJob> = new Map();
-  private geofenceNodeState: Map<string, Set<number>> = new Map(); // geofenceId -> set of nodeNums currently inside
   /** Bumped by every timer start and stop, so an overtaken start arms nothing (#6365). */
   private timerSchedulerGeneration = 0;
+  private geofenceNodeState: Map<string, Set<number>> = new Map(); // geofenceId -> set of nodeNums currently inside
   private geofenceWhileInsideTimers: Map<string, NodeJS.Timeout> = new Map(); // geofenceId -> interval timer
   private geofenceCooldowns: Map<string, number> = new Map(); // "triggerId:nodeNum" -> firedAt timestamp
   private pendingAutoTraceroutes: Set<number> = new Set(); // Track auto-traceroute targets for logging
@@ -4828,7 +4829,6 @@ class MeshtasticManager implements ISourceManager {
       logger.debug(`⏱️ Stopped timer cron job: ${id}`);
     });
     this.timerCronJobs.clear();
-
   }
 
   /**
@@ -4837,11 +4837,12 @@ class MeshtasticManager implements ISourceManager {
   private async startTimerScheduler(): Promise<void> {
     this.stopTimerScheduler();
     const generation = this.timerSchedulerGeneration;
+
     // Load timer triggers from settings
     const timerTriggersJson = await databaseService.settings.getSettingForSource(this.sourceId, 'timerTriggers');
-    if (!timerTriggersJson) {
     // A newer start (a connect and a save overlapping) or a stop took over.
     if (generation !== this.timerSchedulerGeneration) return;
+    if (!timerTriggersJson) {
       logger.debug('⏱️ No timer triggers configured');
       return;
     }
