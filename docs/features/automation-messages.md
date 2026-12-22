@@ -947,6 +947,7 @@ When enabled, MeshMonitor sends a scheduled message to the configured channel at
 - **Range**: 3-24 hours
 - **Default**: 6 hours
 - **Recommendation**: Use longer intervals (6-12 hours) to avoid annoying mesh users
+- The next announcement comes one interval after the last one, also across reconnects and restarts. If that time passed while MeshMonitor was not connected to the node, it goes out 30 seconds after the connect. A source never sends more than one interval announcement per interval
 
 **Scheduled Sends**: Use cron expressions for precise scheduling
 

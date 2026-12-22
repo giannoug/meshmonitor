@@ -48,7 +48,7 @@ On a **Companion** source, the **Automations** view also has an **Auto Ping** se
 
 The **Automations** view also hosts a per-source Auto-Announce that periodically broadcasts a status message to one or more MeshCore channels:
 
-- **Scheduling** — choose either a simple interval (every N hours, 1–168) or a standard 5-field cron expression. An optional *announce on connection* fires a single message whenever the source reconnects.
+- **Scheduling** — choose either a simple interval (every N hours, 1–168) or a standard 5-field cron expression. With an interval, the next announcement comes one interval after the last one, also across reconnects and restarts; one that came due while the source was away goes out 30 seconds after it connects. An optional *announce on connection* sends one message when the source connects, but none if an announcement went out in the last hour.
 - **Message template** — the message body supports token expansion. Available tokens: `{VERSION}`, `{DURATION}`, `{CONTACTCOUNT}`, `{COMPANIONCOUNT}`, `{REPEATERCOUNT}`, `{ROOMCOUNT}`, `{NODE_NAME}`, `{NODE_ID}`. A live preview shows the rendered text, and clickable token buttons insert at the cursor.
 - **Target channels** — the announcement is broadcast to every selected channel each run.
 - **Optional advert burst** — fire a MeshCore advert N seconds (0–600) after each announcement so neighbours rediscover the node. Choose **Zero-hop** (default) or **Flood**; see [Automated flood limit](#automated-flood-limit).

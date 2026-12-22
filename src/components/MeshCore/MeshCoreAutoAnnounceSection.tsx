@@ -394,10 +394,7 @@ export const MeshCoreAutoAnnounceSection: React.FC<MeshCoreAutoAnnounceSectionPr
             </span>
           </label>
           <div style={{ marginTop: '0.25rem', marginLeft: '1.75rem', fontSize: '0.85rem', color: 'var(--color-text-subtle)' }}>
-            {t(
-              'meshcore.automation.announce.on_start_description',
-              'Fire a single announcement immediately whenever this source reconnects.',
-            )}
+            {t('meshcore.automation.announce.on_start_description')}
           </div>
         </div>
 

@@ -184,8 +184,9 @@ describe('per-source settings key allowlist invariants', () => {
     // Auto Remote LocalStats added remoteLocalStatsLastSentAt (same reason).
     // #6748 added meshcoreAutoFloodSendTimes (persisted rolling flood budget).
     // #6800 added lookupRetentionLastRunAt (lookup-only retention last run).
-    // #6365 added autoDeleteByDistanceLastRunAt (distance-delete last run).
-    expect(PER_SOURCE_KEYS_NOT_POSTABLE.size).toBe(51);
+    // #6365 added autoDeleteByDistanceLastRunAt (distance-delete last run)
+    // and autoAnnounceNextAt (next interval announcement).
+    expect(PER_SOURCE_KEYS_NOT_POSTABLE.size).toBe(52);
   });
 
   // A POST that cleared the last distance-delete run would let the next

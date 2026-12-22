@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Upgrade notes
+- **Auto Announce** (Meshtastic and MeshCore), interval mode: a reconnect or restart no longer starts a new interval. The next announcement comes one interval after the last one; if that time passed while the source was away, it goes out 30 seconds after the connect. Sources on a link that drops often, which rarely or never announced, now announce once per interval.
+- **MeshCore "Announce on connection"** sends at most one announcement an hour. It used to send one on every reconnect.
+
 ### Added
 - MeshCore: **Log in without a password** for nodes that list your radio as an admin. Time Sync, Neighbours and telemetry subscriptions can use it too. Adds migration 270 (#6939).
 - Meshtastic: node details show the node's **MAC address** with a copy button. MeshMonitor now also stores it for nodes heard over a direct connection, not only MQTT (#6942).
