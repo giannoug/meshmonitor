@@ -670,11 +670,13 @@ describe('MqttBridgeManager', () => {
       packetId: 0x30000001,
     });
     pub.publish('msh/US/TX/2/e/Foo', envelope);
-    await new Promise((r) => setTimeout(r, 400));
 
     // Local broker should see the REWRITTEN topic (msh/US/LA), not the
-    // original msh/US/TX.
-    expect(localMessages.some((m) => m.topic === 'msh/US/LA/2/e/Foo')).toBe(true);
+    // original msh/US/TX. Polled: a fixed sleep fails on a loaded runner.
+    await vi.waitFor(
+      () => expect(localMessages.some((m) => m.topic === 'msh/US/LA/2/e/Foo')).toBe(true),
+      { timeout: 5000, interval: 25 },
+    );
     expect(localMessages.some((m) => m.topic === 'msh/US/TX/2/e/Foo')).toBe(false);
 
     await new Promise<void>((r) => localClient.end(true, {}, () => r()));
@@ -731,10 +733,12 @@ describe('MqttBridgeManager', () => {
       packetId: 0x30000002,
     });
     localPublisher.publish('msh/US/LA/2/e/Foo', envelope);
-    await new Promise((r) => setTimeout(r, 400));
 
     // Upstream should see msh/US/TX/2/e/Foo (rewritten), not msh/US/LA.
-    expect(upstreamSeen.some((m) => m.topic === 'msh/US/TX/2/e/Foo')).toBe(true);
+    await vi.waitFor(
+      () => expect(upstreamSeen.some((m) => m.topic === 'msh/US/TX/2/e/Foo')).toBe(true),
+      { timeout: 5000, interval: 25 },
+    );
     expect(upstreamSeen.some((m) => m.topic === 'msh/US/LA/2/e/Foo')).toBe(false);
 
     await new Promise<void>((r) => localPublisher.end(true, {}, () => r()));
@@ -1220,7 +1224,9 @@ describe('MqttBridgeManager', () => {
 
   it('in single mode, uplink rides the legacy `mm-bridge-…` connection with no publisher pool', async () => {
     const connects: string[] = [];
+    const published: string[] = [];
     upstream.aedes.on('client', (c) => connects.push(c.id));
+    upstream.aedes.on('publish', (packet, client) => { if (client) published.push(packet.topic); });
 
     bridge = new MqttBridgeManager('single-bridge', 'Single', {
       brokerSourceId: 'local-broker',
@@ -1255,7 +1261,8 @@ describe('MqttBridgeManager', () => {
     });
     localClient.publish('msh/CA/ON/PTBO', envelope);
 
-    await new Promise((r) => setTimeout(r, 400));
+    // Once the uplink arrived, every connection it needed was made.
+    await vi.waitFor(() => expect(published).toContain('msh/CA/ON/PTBO'), { timeout: 5000, interval: 25 });
 
     // Only the legacy `mm-bridge-…` prefix shows up — no per-gateway
     // connections were ever created.
