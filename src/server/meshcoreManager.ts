@@ -2111,6 +2111,8 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   // doesn't burn airtime if they spam the trigger phrase.
   private autoAckCooldowns: Map<string, number> = new Map();
 
+  /** Bumped by every timer-trigger start and stop, so an overtaken start arms nothing (#6365). */
+  private timerTriggerGeneration = 0;
   // Auto Ping (#5953): `ping N` DM sessions, Companion sources only. In
   // memory on purpose: a restart ends every session and never resumes one.
   private readonly autoPing: MeshCoreAutoPingController;
@@ -14672,7 +14674,10 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       this.autoAnnounceAdvertTimer = setTimeout(() => {
         this.autoAnnounceAdvertTimer = null;
         // Receive-only (#4547): first statement in this callback, before the
+    const generation = this.timerTriggerGeneration;
         // guarded sendAdvert() primitive — the flag can flip during the delay.
+    // A newer start (a connect and a save overlapping) or a stop took over.
+    if (generation !== this.timerTriggerGeneration) return;
         if (!this.canTransmit()) {
           logger.debug(`⏭️ [MeshCore:${this.sourceId}] Auto-announce advert burst: Skipping - receive-only mode`);
           return;
@@ -14692,6 +14697,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
   }
 
   /** Read-only view for the route handler / UI. */
+    this.timerTriggerGeneration++;
   getAutoAnnounceStatus(): { enabled: boolean; lastRunAt: number } {
     return {
       enabled: this.announceScheduler?.running ?? false,
@@ -14734,7 +14740,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     }
   }
 
-  /** Cancel every armed timer trigger. */
+  /** Cancel every timer trigger, including one a start is still about to arm. */
   stopTimerTriggers(): void {
     for (const job of this.timerTriggerCrons.values()) {
       try { job.stop(); } catch { /* ignore */ }

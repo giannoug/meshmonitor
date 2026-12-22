@@ -1215,6 +1215,8 @@ class MeshtasticManager implements ISourceManager {
   private localStatsIntervalMinutes: number = 15;  // Default 15 minutes
   private timerCronJobs: Map<string, CronJob> = new Map();
   private geofenceNodeState: Map<string, Set<number>> = new Map(); // geofenceId -> set of nodeNums currently inside
+  /** Bumped by every timer start and stop, so an overtaken start arms nothing (#6365). */
+  private timerSchedulerGeneration = 0;
   private geofenceWhileInsideTimers: Map<string, NodeJS.Timeout> = new Map(); // geofenceId -> interval timer
   private geofenceCooldowns: Map<string, number> = new Map(); // "triggerId:nodeNum" -> firedAt timestamp
   private pendingAutoTraceroutes: Set<number> = new Set(); // Track auto-traceroute targets for logging
@@ -4818,20 +4820,28 @@ class MeshtasticManager implements ISourceManager {
     this.autoAnnounceService.restartAnnounceScheduler();
   }
 
-  /**
-   * Start timer trigger schedulers based on saved settings
-   */
-  private async startTimerScheduler(): Promise<void> {
-    // Stop all existing timer cron jobs
+  /** Stop every timer trigger, including one a start is still about to arm. */
+  private stopTimerScheduler(): void {
+    this.timerSchedulerGeneration++;
     this.timerCronJobs.forEach((job, id) => {
       job.stop();
       logger.debug(`⏱️ Stopped timer cron job: ${id}`);
     });
     this.timerCronJobs.clear();
 
+  }
+
+  /**
+   * Start timer trigger schedulers based on saved settings
+   */
+  private async startTimerScheduler(): Promise<void> {
+    this.stopTimerScheduler();
+    const generation = this.timerSchedulerGeneration;
     // Load timer triggers from settings
     const timerTriggersJson = await databaseService.settings.getSettingForSource(this.sourceId, 'timerTriggers');
     if (!timerTriggersJson) {
+    // A newer start (a connect and a save overlapping) or a stop took over.
+    if (generation !== this.timerSchedulerGeneration) return;
       logger.debug('⏱️ No timer triggers configured');
       return;
     }
@@ -17526,12 +17536,7 @@ class MeshtasticManager implements ISourceManager {
     // Stop announce scheduler if active (idempotent — no-op if not armed)
     this.autoAnnounceService.stop();
 
-    // Stop all timer cron jobs
-    this.timerCronJobs.forEach((job, id) => {
-      job.stop();
-      logger.debug(`⏱️ Stopped timer cron job: ${id}`);
-    });
-    this.timerCronJobs.clear();
+    this.stopTimerScheduler();
 
     // Cancel any pending config-complete fallback timer (#3962 Phase 4.2b C2
     // leak fix) — an operator disconnect mid-ConfigSync must not leave one
