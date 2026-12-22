@@ -17,3 +17,17 @@
 :root[data-theme='latte'] {
   --ws-warning-text: color-mix(in srgb, var(--color-warning) 10%, var(--color-text));
 }
+
+/*
+ * The Solarized themes' own text is faint, so leaning on it is not enough
+ * (dark 4.01:1 on bg-raised, light 3.87:1 on surface). Dark leans on the
+ * brighter muted text: 5.27:1 on surface, 4.57:1 on bg-raised and bg-sunken.
+ * Light has no dark token, so it leans on Solarized's base02: 6.14:1 and
+ * 5.40:1.
+ */
+:root[data-theme='solarized-dark'] {
+  --ws-warning-text: color-mix(in srgb, var(--color-warning) 25%, var(--color-text-muted));
+}
+:root[data-theme='solarized-light'] {
+  --ws-warning-text: color-mix(in srgb, var(--color-warning) 50%, #073642);
+}
