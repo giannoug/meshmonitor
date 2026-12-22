@@ -7,7 +7,7 @@
     "Error details",
     "Try again",
     "Reload page",
-    "You need messages:read permission to view direct messages."
+    "You need read access to Messages & DM to view direct messages."
   ],
   "absent": [],
   "source": "checks/s17.json"
