@@ -245,6 +245,23 @@ describe('MessagesTab txDisabled gating (#4294 Phase 2)', () => {
     expect(resendBtn?.getAttribute('title')).toBe('tx_disabled.control_tooltip');
   });
 
+  // #6365: an MQTT source with Send over MQTT on gates the radio controls but
+  // not text. Resend and reactions are text, on the same route as the composer.
+  it('keeps resend and reactions open on DMs when only the radio controls are gated', () => {
+    const handleResendMessage = vi.fn(async () => {});
+    const setEmojiPickerMessage = vi.fn();
+    render(<MessagesTab {...makeProps({ txDisabled: true, composerTxDisabled: false, handleResendMessage, setEmojiPickerMessage })} />);
+    fireEvent.click(document.querySelector('button.resend-button')!);
+    expect(handleResendMessage).toHaveBeenCalledTimes(1);
+    const emoji = screen.getAllByTitle('messages.emoji_button_title');
+    emoji.forEach((button) => expect(button).toBeEnabled());
+    fireEvent.click(emoji[0]);
+    expect(setEmojiPickerMessage).toHaveBeenCalledTimes(1);
+
+    expect(document.querySelector('button.send-btn.channel-action-btn')).toBeDisabled();
+    expect(screen.getByText('messages.exchange_position').closest('button')).toBeDisabled();
+  });
+
   it('disables both traceroute split-buttons (main + channel toggle) when txDisabled', () => {
     render(<MessagesTab {...makeProps({ txDisabled: true })} />);
     const tracerouteBtn = screen.getByText('messages.traceroute_button').closest('button');
