@@ -1871,7 +1871,7 @@ const AdminCommandsTab: React.FC<AdminCommandsTabProps> = ({ nodes, currentNodeI
 
         const ch = channel.channel;
         // Normalize boolean values to ensure consistent export format
-        const normalizeBoolean = (value: any, defaultValue: boolean = true): boolean => {
+        const normalizeBoolean = (value: any, defaultValue: boolean): boolean => {
           if (value === undefined || value === null) {
             return defaultValue;
           }
@@ -1889,8 +1889,8 @@ const AdminCommandsTab: React.FC<AdminCommandsTabProps> = ({ nodes, currentNodeI
             name: ch.name || '',
             psk: ch.psk || '',
             role: ch.role,
-            uplinkEnabled: normalizeBoolean(ch.uplinkEnabled, true),
-            downlinkEnabled: normalizeBoolean(ch.downlinkEnabled, true),
+            uplinkEnabled: normalizeBoolean(ch.uplinkEnabled, false),
+            downlinkEnabled: normalizeBoolean(ch.downlinkEnabled, false),
             positionPrecision: ch.positionPrecision,
             useAead: normalizeBoolean(ch.useAead, false),
           },
@@ -1958,7 +1958,7 @@ const AdminCommandsTab: React.FC<AdminCommandsTabProps> = ({ nodes, currentNodeI
       }
 
       // Normalize boolean values - handle both boolean (true/false) and numeric (1/0) formats
-      const normalizeBoolean = (value: any, defaultValue: boolean = true): boolean => {
+      const normalizeBoolean = (value: any, defaultValue: boolean): boolean => {
         if (value === undefined || value === null) {
           return defaultValue;
         }
@@ -1986,8 +1986,8 @@ const AdminCommandsTab: React.FC<AdminCommandsTabProps> = ({ nodes, currentNodeI
         // Normalize the channel data before sending
         const normalizedChannelData = {
           ...channelData,
-          uplinkEnabled: normalizeBoolean(channelData.uplinkEnabled, true),
-          downlinkEnabled: normalizeBoolean(channelData.downlinkEnabled, true)
+          uplinkEnabled: normalizeBoolean(channelData.uplinkEnabled, false),
+          downlinkEnabled: normalizeBoolean(channelData.downlinkEnabled, false)
         };
         await apiService.importChannel(importSlotId, normalizedChannelData, sourceId);
         showToast(t('admin_commands.channel_imported_successfully', { importSlotId }), 'success');
@@ -2003,8 +2003,8 @@ const AdminCommandsTab: React.FC<AdminCommandsTabProps> = ({ nodes, currentNodeI
             name: channelData.name || '',
             psk: channelData.psk || undefined,
             role: channelData.role !== undefined ? channelData.role : (importSlotId === 0 ? 1 : 0),
-            uplinkEnabled: normalizeBoolean(channelData.uplinkEnabled, true),
-            downlinkEnabled: normalizeBoolean(channelData.downlinkEnabled, true),
+            uplinkEnabled: normalizeBoolean(channelData.uplinkEnabled, false),
+            downlinkEnabled: normalizeBoolean(channelData.downlinkEnabled, false),
             positionPrecision: channelData.positionPrecision !== undefined ? channelData.positionPrecision : 32,
             // #5248: an export carries useAead; an older file has none, and a
             // remote node has no stored row to fall back on, so it goes as false.

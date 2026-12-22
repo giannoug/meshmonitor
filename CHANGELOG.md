@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Key repair** sends NodeInfo exchanges only for nodes on its own source.
 - **Delete by Distance:** a reconnect no longer runs an overdue check early; the wait already under way continues. A restart still catches up, 2 minutes later.
 - **Channel Database messages:** a non-admin can delete them with `channel_database:write`, `messages:write` on the source, and read access to the entry.
+- **Channel files** (import and export): a file with no MQTT uplink or downlink flag now imports with that flag off. It used to turn it on.
 
 ## [4.18.3] - 2026-12-18
 

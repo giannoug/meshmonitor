@@ -246,7 +246,7 @@ export function useChannelReorder(channels: Channel[], sourceId: string | undefi
 }
 
 /** Normalize boolean values - handle both boolean (true/false) and numeric (1/0) formats. */
-const normalizeBoolean = (value: unknown, defaultValue: boolean = true): boolean => {
+const normalizeBoolean = (value: unknown, defaultValue: boolean): boolean => {
   if (value === undefined || value === null) return defaultValue;
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return value !== 0;
@@ -359,8 +359,8 @@ export function useChannelActions(sourceId: string | undefined) {
       }
       const normalizedChannelData = {
         ...importData.channel,
-        uplinkEnabled: normalizeBoolean(importData.channel.uplinkEnabled, true),
-        downlinkEnabled: normalizeBoolean(importData.channel.downlinkEnabled, true)
+        uplinkEnabled: normalizeBoolean(importData.channel.uplinkEnabled, false),
+        downlinkEnabled: normalizeBoolean(importData.channel.downlinkEnabled, false)
       };
       await apiService.importChannel(slotId, normalizedChannelData, sourceId);
       showToast(t('channels_config.toast_channel_imported', { slot: slotId }), 'success');

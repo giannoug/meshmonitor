@@ -885,7 +885,7 @@ router.post('/:slotId/import', requireAuth(), requireSourceId('body'), async (re
 
     // Prepare the imported channel data
     // Normalize boolean values - handle both boolean (true/false) and numeric (1/0) formats
-    const normalizeBoolean = (value: any, defaultValue: boolean = true): boolean => {
+    const normalizeBoolean = (value: any, defaultValue: boolean): boolean => {
       if (value === undefined || value === null) {
         return defaultValue;
       }
@@ -916,8 +916,10 @@ router.post('/:slotId/import', requireAuth(), requireSourceId('body'), async (re
       name,
       psk: psk || undefined,
       role: role !== null && role !== undefined ? role : undefined,
-      uplinkEnabled: normalizeBoolean(uplinkEnabled, true),
-      downlinkEnabled: normalizeBoolean(downlinkEnabled, true),
+      // A missing flag means off: a file must not switch a channel's MQTT on by
+      // leaving it out (#6365).
+      uplinkEnabled: normalizeBoolean(uplinkEnabled, false),
+      downlinkEnabled: normalizeBoolean(downlinkEnabled, false),
       positionPrecision: positionPrecision !== null && positionPrecision !== undefined ? positionPrecision : undefined,
       // #5248: an export carries useAead; an older file without it keeps the
       // slot's stored flag (undefined = preserve in upsertChannel and in

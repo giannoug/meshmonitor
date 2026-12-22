@@ -154,4 +154,13 @@ describe('channel edits preserve use_aead (#5248)', () => {
     expect(decodeSettings(sent[0]).useAead).toBe(true);
     expect((await harness.db.channels.getChannelById(2, harness.sourceA))!.useAead).toBe(true);
   });
+
+  // #6365: a missing flag used to import as on and switch the channel's MQTT on.
+  it('a file without MQTT flags imports with uplink and downlink off', async () => {
+    const agent = await harness.loginAs(harness.admin);
+    const imp = await agent.post('/4/import').send({ sourceId: harness.sourceA, channel: { name: 'OldFile', psk: KEY, role: 2 } });
+    expect(imp.status).toBe(200);
+    expect(decodeSettings(sent[0])).toMatchObject({ uplinkEnabled: false, downlinkEnabled: false });
+    expect(await harness.db.channels.getChannelById(4, harness.sourceA)).toMatchObject({ uplinkEnabled: false, downlinkEnabled: false });
+  });
 });
