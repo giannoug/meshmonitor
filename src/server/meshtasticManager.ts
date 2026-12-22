@@ -3140,6 +3140,11 @@ class MeshtasticManager implements ISourceManager {
     // is safe.)
     this.autoAnnounceService.stop();
 
+    // Timer triggers too: stop() (a disabled, edited or deleted source) comes
+    // through here, and a trigger left armed would go on running its script.
+    // handleConnected() arms them again.
+    this.stopTimerScheduler();
+
     // Stop LocalStats collection
     this.stopLocalStatsScheduler();
 
