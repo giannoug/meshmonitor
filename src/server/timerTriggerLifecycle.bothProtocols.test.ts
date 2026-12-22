@@ -47,18 +47,19 @@ function holdRead(key: string): () => void {
   return release;
 }
 
-interface Rig { start(): Promise<void>; disconnect(): Promise<void> | void }
+interface Rig { start(): Promise<void>; disconnect(): Promise<void> | void; teardown(): Promise<void> | void }
 
 function meshtastic(sourceId: string): Rig {
   const m = new MeshtasticManager(sourceId);
   return {
     start: () => (m as unknown as { startTimerScheduler(): Promise<void> }).startTimerScheduler(),
     disconnect: () => m.userDisconnect(),
+    teardown: () => m.stop(),
   };
 }
 function meshcore(sourceId: string): Rig {
   const m = new MeshCoreManager(sourceId);
-  return { start: () => m.startTimerTriggers(), disconnect: () => m.stopTimerTriggers() };
+  return { start: () => m.startTimerTriggers(), disconnect: () => m.stopTimerTriggers(), teardown: () => m.disconnect() };
 }
 
 describe.each([
@@ -109,6 +110,24 @@ describe.each([
     const connect = rig.start();
     await flush();
     await rig.disconnect();
+    release();
+    await connect;
+    expect(cron.live).toEqual([]);
+  });
+
+  // A disabled, edited or deleted source: its manager goes, and its triggers with it.
+  it('a source that is torn down leaves nothing armed', async () => {
+    await rig.start();
+    expect(cron.live).toEqual([HOURLY]);
+    await rig.teardown();
+    expect(cron.live).toEqual([]);
+  });
+
+  it('a teardown while a start is still reading leaves nothing armed', async () => {
+    const release = holdRead(key);
+    const connect = rig.start();
+    await flush();
+    await rig.teardown();
     release();
     await connect;
     expect(cron.live).toEqual([]);
