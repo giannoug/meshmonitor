@@ -68,7 +68,7 @@ export function StatusNumber(props: StatusRowProps<number> & { min?: number; max
     <SettingRow id={props.id} label={props.label} help={props.help}>
       {props.tag}
       <SavedLine status={status} />
-      <CommitOnBlur status={status}>
+      <CommitOnBlur status={status} label={props.label} readOnly={off(props.disabled, props.editable)}>
         <SettingNumber value={value} onChange={set} min={props.min} max={props.max} step={props.step} readOnly={off(props.disabled, props.editable)} />
       </CommitOnBlur>
     </SettingRow>
@@ -80,7 +80,7 @@ export function StatusText(props: StatusRowProps<string> & { placeholder?: strin
   return (
     <SettingRow id={props.id} label={props.label} help={props.help}>
       <SavedLine status={status} />
-      <CommitOnBlur status={status}>
+      <CommitOnBlur status={status} label={props.label} readOnly={off(props.disabled, props.editable)}>
         <SettingText value={value} onChange={set} placeholder={props.placeholder} mono readOnly={off(props.disabled, props.editable)} />
       </CommitOnBlur>
     </SettingRow>

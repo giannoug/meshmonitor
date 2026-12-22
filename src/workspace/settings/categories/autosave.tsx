@@ -47,7 +47,7 @@ export function AutosavePage({ children, scope, needsSettings = true }: { childr
   else if (needsSettings && isError) body = <StateView kind="error" onRetry={() => void refetch()} />;
   // A broker or bridge has no radio frame and so no leave guard: the page holds one for its inline-Save drafts.
   return (
-    <PageLeaveGuard sourceId={sourceId}>
+    <PageLeaveGuard base={sourceId && `/source/${encodeURIComponent(sourceId)}/settings`}>
       <NumberInputScopeContext.Provider value={null}>
         <div className={styles.page}>{body}</div>
       </NumberInputScopeContext.Provider>
@@ -78,17 +78,19 @@ export function SavedLine({ status }: { status: Pick<AutosaveStatus, 'saved' | '
 /**
  * Saves a staged blur value on blur, Enter or a stepper button; an invalid field is never sent.
  *
- * In a device's settings (a leave guard's dock), a value typed and not yet saved is held like a draft:
- * leaving the page asks first (Discard / Keep editing), and the page never saves it silently on unmount.
- * `label` names it in the guard's list. Elsewhere (the server pages, no guard) leaving without a blur
- * still saves it, as before.
+ * Under a leave guard's dock (a device's settings, the Server pages), a value typed and not yet saved is
+ * held like a draft: leaving the page asks first (Discard / Keep editing), and the page never saves it
+ * silently on unmount. `label` names it in the guard's list; `readOnly` as the field's own, for a row that
+ * stays editable on a View only page. Elsewhere (You's preferences, no guard) leaving without a blur still
+ * saves it, as before.
  */
-export function CommitOnBlur({ status, label, children }: { status: AutosaveStatus; label?: string; children: ReactNode }) {
+export function CommitOnBlur({ status, label, readOnly: own, children }: { status: AutosaveStatus; label?: string; readOnly?: boolean; children: ReactNode }) {
   const { t } = useTranslation();
   const dock = useContext(SettingsDockContext);
-  const readOnly = useReadOnly();
+  const readOnly = useReadOnly(own);
   const { pathname } = useLocation();
-  const title = t(categoryById(useSettingsCategory()?.categoryId ?? '')?.labelKey ?? 'nav.settings');
+  const category = useSettingsCategory();
+  const title = category?.title ?? t(categoryById(category?.categoryId ?? '')?.labelKey ?? 'nav.settings');
   usePendingEdit(
     status.staged && !readOnly && status.discard
       ? { scope: pathname, title, changes: [label ?? title], discard: status.discard }

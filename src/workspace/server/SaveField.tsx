@@ -10,6 +10,7 @@ import { useReadOnly } from '../settings/kit/useFieldRegistry';
 import SettingRow from '../settings/kit/SettingRow';
 import { SavedLine } from '../settings/categories/autosave';
 import { useAutosaveSetting } from '../settings/useAutosaveSetting';
+import { usePendingFields } from './usePendingFields';
 import pages from '../settings/categories/SettingsPages.module.css';
 import styles from './Server.module.css';
 
@@ -33,7 +34,9 @@ export default function SaveField({ k, id, label, help, placeholder, type = 'tex
     commit: 'blur',
     parse: (raw) => raw ?? '',
     serialize: (v) => v.trim(),
+    compareShown: true,
   });
+  usePendingFields(status.staged && !readOnly ? [label] : [], () => status.discard?.());
   return (
     <>
       <SettingRow id={id} label={label} help={help} stacked>

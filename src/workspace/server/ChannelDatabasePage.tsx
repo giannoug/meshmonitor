@@ -42,6 +42,7 @@ import SettingToggle from '../settings/kit/SettingToggle';
 import { useIsPhone } from '../shell/useIsPhone';
 import Field from './Field';
 import ServerFrame from './ServerFrame';
+import HoldForm from './HoldForm';
 import RowSwitch from './RowSwitch';
 import pages from '../settings/categories/SettingsPages.module.css';
 import prefs from '../you/preferences/Preferences.module.css';
@@ -156,7 +157,7 @@ function ChannelDatabaseBody() {
     </>
   );
 
-  const form = editing && <KeyForm db={db} />;
+  const form = editing && <KeyForm key={db.editingChannel?.id ?? 'new'} db={db} />;
 
   return (
     <>
@@ -249,6 +250,19 @@ function KeyForm({ db }: { db: Db }) {
   const set = (patch: Partial<typeof ch>) => db.setEditingChannel({ ...ch, ...patch });
   return (
     <SettingGroup title={ch.id ? `${t('channel_database.edit_channel')} · ${ch.name}` : t('channel_database.add_channel')}>
+      <HoldForm
+        form={ch}
+        labels={[
+          ['protocol', t('channel_database.protocol', 'Protocol')],
+          ['name', t('channel_database.channel_name')],
+          ['psk', meshcore ? t('channel_database.meshcore_secret', 'Channel secret') : t('channel_database.psk')],
+          ['description', t('channel_database.channel_description')],
+          ['isEnabled', t('channel_database.is_enabled')],
+          ['enforceNameValidation', t('channel_database.enforce_name_validation')],
+          ['useAead', t('channel_database.use_aead')],
+        ]}
+        discard={() => db.setShowEditModal(false)}
+      />
       {!ch.id && (
         <SettingRow id="channel-database.protocol" label={t('channel_database.protocol', 'Protocol')} help={t('channel_database.protocol_description')} stacked>
           <SettingSegmented

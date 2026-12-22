@@ -45,6 +45,7 @@ import { Warn } from '../settings/categories/RowParts';
 import { useAutosaveSetting, useServerSettings } from '../settings/useAutosaveSetting';
 import { useIsPhone } from '../shell/useIsPhone';
 import ServerFrame from './ServerFrame';
+import { usePendingFields } from './usePendingFields';
 import { useServerAccess } from './serverEntries';
 import pages from '../settings/categories/SettingsPages.module.css';
 import prefs from '../you/preferences/Preferences.module.css';
@@ -227,14 +228,15 @@ function UrlRow({ k, label, placeholder }: { k: string; label: string; placehold
   const { t } = useTranslation();
   const isPhone = useIsPhone();
   const readOnly = useReadOnly();
-  const [value, set, status] = useAutosaveSetting<string>(k, { commit: 'blur', parse: (raw) => raw ?? '', serialize: (v) => v.trim() });
+  const [value, set, status] = useAutosaveSetting<string>(k, { commit: 'blur', parse: (raw) => raw ?? '', serialize: (v) => v.trim(), compareShown: true });
   const [draft, setDraft] = useState<string | null>(null);
+  usePendingFields(draft !== null && draft.trim() !== value ? [label] : [], () => setDraft(null));
   const id = `security.${k}`;
   if (!isPhone) {
     return (
       <SettingRow id={id} label={label} stacked>
         <SavedLine status={status} />
-        <CommitOnBlur status={status}>
+        <CommitOnBlur status={status} label={label}>
           <SettingText value={value} onChange={set} placeholder={placeholder} />
         </CommitOnBlur>
       </SettingRow>
@@ -275,6 +277,8 @@ function DocumentsGroup() {
   const { canWrite } = useServerAccess();
   const docs = usePrivacyDocuments();
   const name = (slug: PrivacyDocumentSlug) => t(`privacy.link.${slug}`, PRIVACY_LINK_FALLBACK_LABEL[slug]);
+  // A draft stays when its sheet closes, so it is held for the page, not the sheet.
+  usePendingFields(PRIVACY_DOCUMENT_SLUGS.filter((slug) => docs.drafts[slug] && JSON.stringify(docs.drafts[slug]) !== JSON.stringify(docs.storedFor(slug))).map(name), docs.discardDrafts);
   return (
     <SettingGroup title={t('settings.privacy_hosted_documents', 'Documents hosted here')}>
       <p className={styles.cardPara}>

@@ -31,6 +31,7 @@ import SettingGroup from '../settings/kit/SettingGroup';
 import { useIsPhone } from '../shell/useIsPhone';
 import Field from './Field';
 import ServerFrame from './ServerFrame';
+import HoldForm from './HoldForm';
 import pages from '../settings/categories/SettingsPages.module.css';
 import prefs from '../you/preferences/Preferences.module.css';
 import styles from './Server.module.css';
@@ -168,6 +169,24 @@ function ProfileForm({ e }: { e: Embed }) {
   const meshcoreHint = form.sourceId === null ? sources.some((s) => isAnyMeshCoreSourceType(s.type)) : isAnyMeshCoreSourceType(sources.find((s) => s.id === form.sourceId)?.type);
   return (
     <NumberInputScope scope={e.numberScope}>
+      <HoldForm
+        key={e.editingId}
+        form={{ ...form, origins: e.originsText }}
+        labels={[
+          ['name', t('settings.embed.name', 'Name')],
+          ['sourceId', t('settings.embed.source', 'Source')],
+          ['enabled', t('settings.embed.enabled', 'Enabled')],
+          ['channels', t('settings.embed.channels', 'Channels')],
+          ['tileset', t('settings.embed.tileset', 'Map Tileset')],
+          ['pollIntervalSeconds', t('settings.embed.poll_interval', 'Poll Interval (seconds)')],
+          ...FEATURES.map(([key, labelKey, fallback]): [keyof ProfileFormData, string] => [key, t(labelKey, fallback)]),
+          ['origins', t('settings.embed.allowed_origins', 'Allowed Origins')],
+          ['defaultLat', t('settings.embed.lat', 'Lat')],
+          ['defaultLng', t('settings.embed.lng', 'Lng')],
+          ['defaultZoom', t('settings.embed.zoom', 'Zoom')],
+        ]}
+        discard={e.closeModal}
+      />
       <SettingGroup title={e.editingId === 'new' ? t('settings.embed.create_title', 'Create Embed Profile') : `${t('workspace.server.edit')} · ${form.name}`}>
         <div className={styles.form} data-phone={isPhone || undefined}>
           <div className={styles.twoUp}>
