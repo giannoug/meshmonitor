@@ -204,7 +204,8 @@ export interface MessagesTabProps {
   /** TX disabled on this source (epic #4294 Phase 2) — disable send/request controls with a tooltip, keep reads working. */
   txDisabled?: boolean;
   /**
-   * Gates the text composer (textarea and send button) only; defaults to
+   * Gates the text composer (textarea and send button) and the resend and
+   * reaction buttons on DM rows, which send text too; defaults to
    * `txDisabled`. App opens it for an MQTT source with Send over MQTT on,
    * whose text goes to the MQTT-native route, while `txDisabled` keeps the
    * bell, position and other radio-route controls off (#6365).
@@ -2010,7 +2011,7 @@ const MessagesTab: React.FC<MessagesTabProps> = ({
                         senderTextColor={senderColor.text}
                         currentNodeId={currentNodeId}
                         canWrite={canWrite}
-                        txDisabled={txDisabled}
+                        txDisabled={composerTxDisabled}
                         txDisabledTooltip={txDisabledTooltip}
                         canTranslate={translationSettings.canTranslate}
                         translation={translation}
