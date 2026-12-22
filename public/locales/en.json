@@ -581,7 +581,7 @@
   "messages.purged_success": "Messages have been purged. Refreshing...",
   "messages.direct_messages": "Direct Messages",
   "messages.select_recipient": "Select Recipient",
-  "messages.permission_denied": "You need <strong>messages:read</strong> permission to view direct messages.",
+  "messages.permission_denied": "You need read access to <strong>Messages & DM</strong> to view direct messages.",
   "messages.nodes_header": "Nodes",
   "messages.mark_all_read_title": "Mark all direct messages as read",
   "messages.mark_all_read_button": "Mark All Read",

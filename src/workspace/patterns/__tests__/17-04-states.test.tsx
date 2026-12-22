@@ -73,9 +73,9 @@ describe('17-04 / 17-11 states', () => {
 
     // No permission: today's words for Direct messages.
     renderTools(`${G2}/dms`, { phone: true, permissions: { bySource: { [SOURCE_IDS.g2]: { channel_0: { read: true, write: false } } } } });
-    const denied = await screen.findByText(/permission to view direct messages/);
+    const denied = await screen.findByText(/to view direct messages/);
     expect(denied.closest('[data-kind]')).toHaveAttribute('data-kind', 'noPermission');
-    expect(denied.closest('[data-kind]')?.querySelector('strong')).toHaveTextContent('messages:read');
+    expect(denied.closest('[data-kind]')?.querySelector('strong')).toHaveTextContent('Messages & DM');
     texts.push(denied.closest('[data-kind]')?.textContent ?? '');
     cleanup();
 
