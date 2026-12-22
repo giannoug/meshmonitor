@@ -13,6 +13,7 @@ import { ApiError } from '../../services/api';
 import { useReadOnly } from '../settings/kit/useFieldRegistry';
 import { useServerSettings } from '../settings/useAutosaveSetting';
 import { useSaveSettings } from './settingsWrites';
+import { usePendingFields } from './usePendingFields';
 import pages from '../settings/categories/SettingsPages.module.css';
 import styles from './Server.module.css';
 
@@ -61,6 +62,10 @@ export default function KeyForm({
   const [status, setStatus] = useState<{ saved: boolean; error?: string }>({ saved: false });
   const value = (k: string) => drafts[k] ?? data[k] ?? '';
   const changed = fields.filter((f) => f.k in drafts && drafts[f.k].trim() !== (data[f.k] ?? ''));
+  usePendingFields(readOnly ? [] : changed.map((f) => f.label), () => {
+    setDrafts({});
+    onValues?.(Object.fromEntries(fields.map((f) => [f.k, data[f.k] ?? ''])));
+  });
 
   const onSave = async () => {
     setBusy('save');

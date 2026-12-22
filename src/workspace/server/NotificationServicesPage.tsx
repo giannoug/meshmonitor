@@ -29,6 +29,7 @@ import { SavedLine } from '../settings/categories/autosave';
 import { useIsPhone } from '../shell/useIsPhone';
 import ServerFrame from './ServerFrame';
 import SaveField from './SaveField';
+import { usePendingFields } from './usePendingFields';
 import pages from '../settings/categories/SettingsPages.module.css';
 import prefs from '../you/preferences/Preferences.module.css';
 import styles from './Server.module.css';
@@ -155,6 +156,8 @@ function VapidGroup() {
   const [state, setState] = useState<{ saved: boolean; error?: string }>({ saved: false });
   const [busy, setBusy] = useState(false);
   const data = vapid.data;
+  // Today's label ends in a colon.
+  usePendingFields(subject !== null && subject !== (data?.subject ?? '') ? [t('notifications.contact_email').replace(/\s*:$/, '')] : [], () => setSubject(null));
 
   const update = async () => {
     setBusy(true);

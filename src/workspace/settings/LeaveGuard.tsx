@@ -33,6 +33,7 @@
  *
  * A page's own unsaved edits (`pending`: a channel's draft, Task 5.5) ask the
  * same way before a link leaves that page, and are listed with the queue.
+ * With `exact` (the Server pages) a page under this one counts as leaving.
  */
 import { useEffect, useRef, useState } from 'react';
 import { useHref, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
@@ -51,7 +52,7 @@ function browserKey(): string | null {
   return typeof key === 'string' ? key : null;
 }
 
-export default function LeaveGuard({ base, pending }: { base: string; pending?: PendingEdit | null }) {
+export default function LeaveGuard({ base, exact = false, message, pending }: { base: string; exact?: boolean; message?: string; pending?: PendingEdit | null }) {
   const { t } = useTranslation();
   const q = useRadioSaveQueue();
   const navigate = useNavigate();
@@ -140,7 +141,7 @@ export default function LeaveGuard({ base, pending }: { base: string; pending?: 
     // Back off the placeholder onto its page: where was it going, one entry further back?
     if (navigationType !== 'POP' || !active || guardBefore === null || from !== guardBefore || h.pos !== guardBefore - 1) return;
     const dest = h.stack[h.pos - 1]?.path;
-    const inside = (href: string) => dest !== undefined && (dest === href || dest.startsWith(`${href}/`));
+    const inside = (href: string) => dest !== undefined && (dest === href || (!exact && dest.startsWith(`${href}/`)));
     const out = !inside(base);
     if (!(out && queued) && !(pending && !inside(pending.scope))) {
       h.guard = null;
@@ -153,7 +154,7 @@ export default function LeaveGuard({ base, pending }: { base: string; pending?: 
     // Put the placeholder back while the sheet asks: another Back lands here and asks again, and Forward has nowhere to go.
     pushPlaceholder();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- #6365 pushPlaceholder reads the page from a ref and is new each render
-  }, [location.key, location.pathname, navigationType, active, queued, pending, base, navigate]);
+  }, [location.key, location.pathname, navigationType, active, queued, pending, base, exact, navigate]);
 
   useEffect(() => {
     const h = seen.current;
@@ -206,7 +207,7 @@ export default function LeaveGuard({ base, pending }: { base: string; pending?: 
       if (!a || (a.target && a.target !== '_self') || a.hasAttribute('download')) return;
       const url = new URL(a.href, window.location.href);
       if (url.origin !== window.location.origin) return;
-      const inside = (href: string) => url.pathname === href || url.pathname.startsWith(`${href}/`);
+      const inside = (href: string) => url.pathname === href || (!exact && url.pathname.startsWith(`${href}/`));
       const out = !inside(baseHref);
       if (!(out && queued) && !(pendingHref && !inside(pendingHref))) return;
       e.preventDefault();
@@ -216,7 +217,7 @@ export default function LeaveGuard({ base, pending }: { base: string; pending?: 
     // Capture, so the click is marked handled before the router's Link sees it.
     document.addEventListener('click', onClick, true);
     return () => document.removeEventListener('click', onClick, true);
-  }, [active, queued, pendingHref, baseHref, basename]);
+  }, [active, queued, pendingHref, baseHref, basename, exact]);
 
   useEffect(() => {
     if (!active) return;
@@ -258,7 +259,7 @@ export default function LeaveGuard({ base, pending }: { base: string; pending?: 
     ...(pending ? [{ key: 'pending', title: pending.title, changes: pending.changes, note: pending.note }] : []),
   ];
 
-  return <DiscardChangesSheet open={target !== null && active} cards={cards} onDiscard={discard} onCancel={keepEditing} />;
+  return <DiscardChangesSheet open={target !== null && active} message={message} cards={cards} onDiscard={discard} onCancel={keepEditing} />;
 }
 
 export interface DiscardCard {
@@ -268,8 +269,8 @@ export interface DiscardCard {
   note?: string;
 }
 
-/** The guard's sheet, with today's words; also asked before a settings target switch drops a remote node's edits (Task 5.9). */
-export function DiscardChangesSheet({ open, cards, onDiscard, onCancel }: { open: boolean; cards: DiscardCard[]; onDiscard(): void; onCancel(): void }) {
+/** The guard's sheet, with today's words (`message` where the edits are not a device's); also asked before a settings target switch drops a remote node's edits (Task 5.9). */
+export function DiscardChangesSheet({ open, message, cards, onDiscard, onCancel }: { open: boolean; message?: string; cards: DiscardCard[]; onDiscard(): void; onCancel(): void }) {
   const { t, i18n } = useTranslation();
   const list = (labels: string[]) => new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(labels);
   return (
@@ -284,7 +285,7 @@ export function DiscardChangesSheet({ open, cards, onDiscard, onCancel }: { open
       }
       body={
         <>
-          <p className={styles.guardText}>{t('config_item_card.discard_message')}</p>
+          <p className={styles.guardText}>{message ?? t('config_item_card.discard_message')}</p>
           {cards.map((c) => (
             <div key={c.key} className={styles.guardCard}>
               <p className={styles.guardName}>

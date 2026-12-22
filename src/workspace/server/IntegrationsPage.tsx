@@ -47,6 +47,7 @@ import { Warn } from '../settings/categories/RowParts';
 import { useServerSettings } from '../settings/useAutosaveSetting';
 import { useIsPhone } from '../shell/useIsPhone';
 import KeyForm, { type TestResult } from './KeyForm';
+import { usePendingFields } from './usePendingFields';
 import { useRefreshSettings, useSaveSettings } from './settingsWrites';
 import ServerFrame from './ServerFrame';
 import { useServerAccess } from './serverEntries';
@@ -462,7 +463,15 @@ function MeshWarsKey({ status }: { status: MeshWarsStatus }) {
   const [state, setState] = useState<{ saved: boolean; error?: string }>({ saved: false });
   const off = !status.enabled;
   const typedUrl = url ?? status.baseUrl;
-  const changed = typedUrl.trim() !== status.baseUrl || key.trim() !== '';
+  const urlChanged = typedUrl.trim() !== status.baseUrl;
+  const changed = urlChanged || key.trim() !== '';
+  usePendingFields(
+    off ? [] : [...(key.trim() ? [t('settings.meshwars.api_key', 'MeshWars API key')] : []), ...(urlChanged ? [t('settings.meshwars.url', 'MeshWars URL')] : [])],
+    () => {
+      setKey('');
+      setUrl(null);
+    },
+  );
   const onSave = async () => {
     setBusy(true);
     try {

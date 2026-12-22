@@ -37,12 +37,13 @@ import RowMenu from '../patterns/RowMenu';
 import Sheet from '../patterns/Sheet';
 import SettingGroup from '../settings/kit/SettingGroup';
 import SettingRow from '../settings/kit/SettingRow';
-import { SavedLine } from '../settings/categories/autosave';
+import { CommitOnBlur, SavedLine } from '../settings/categories/autosave';
 import { useReadOnly } from '../settings/kit/useFieldRegistry';
 import { serverSettingsKey, useAutosaveValue, useServerSettings } from '../settings/useAutosaveSetting';
 import { useIsPhone } from '../shell/useIsPhone';
 import RowSwitch from './RowSwitch';
 import SaveField from './SaveField';
+import HoldForm from './HoldForm';
 import Field from './Field';
 import ServerFrame from './ServerFrame';
 import { useServerAccess } from './serverEntries';
@@ -177,6 +178,19 @@ function TileServers() {
               void f.handleSubmit(e);
             }}
           >
+            <HoldForm
+              key={f.editingId ?? 'new'}
+              form={f.formData}
+              labels={[
+                ['name', t('tileset_manager.field_name')],
+                ['url', t('tileset_manager.field_url')],
+                ['attribution', t('tileset_manager.field_attribution')],
+                ['maxZoom', t('tileset_manager.field_max_zoom')],
+                ['overlayScheme', t('settings.custom_tileset_overlay_scheme')],
+                ['description', t('tileset_manager.field_description')],
+              ]}
+              discard={f.handleCancel}
+            />
             <h3 className={styles.subTitle}>{f.editingId ? t('tileset_manager.edit_form_title') : t('tileset_manager.add_form_title')}</h3>
             <Field label={t('tileset_manager.field_name')} help={t('tileset_manager.name_help')}>
               <input className={pages.keyInput} value={f.formData.name} maxLength={100} required disabled={f.isSaving} placeholder={t('tileset_manager.name_placeholder')} onChange={(e) => set({ name: e.target.value })} />
@@ -291,6 +305,17 @@ function TileServers() {
   );
 }
 
+/** A layer's or a style's name: saved on blur or Enter when it changed. A refused save shows the stored name again. */
+function NameField({ label, value, save }: { label: string; value: string; save(name: string): Promise<void> }) {
+  const readOnly = useReadOnly();
+  const [shown, set, status] = useAutosaveValue<string>(value, { commit: 'blur', same: (v) => v === value, write: save });
+  return (
+    <CommitOnBlur status={status} label={label}>
+      <input className={`${pages.keyInput} ${styles.nameInput}`} aria-label={label} disabled={readOnly} value={shown} onChange={(e) => set(e.target.value)} />
+    </CommitOnBlur>
+  );
+}
+
 function GeoJsonLayers() {
   const { t } = useTranslation();
   const isPhone = useIsPhone();
@@ -324,14 +349,7 @@ function GeoJsonLayers() {
                 aria-hidden="true"
                 style={{ background: layer.style.color }}
               />
-              <input
-                className={`${pages.keyInput} ${styles.nameInput}`}
-                aria-label={t('workspace.server.geojson_name')}
-                disabled={readOnly}
-                value={layer.name}
-                onChange={(e) => g.setLayers((prev) => prev.map((l) => (l.id === layer.id ? { ...l, name: e.target.value } : l)))}
-                onBlur={(e) => void g.updateLayer(layer.id, { name: e.target.value })}
-              />
+              <NameField label={t('workspace.server.geojson_name')} value={layer.name} save={(name) => g.updateLayer(layer.id, { name })} />
               <span className={styles.switchText}>
                 {layer.publiclyVisible ? t('workspace.server.geojson_public') : t('workspace.server.geojson_signed_in')}
               </span>
@@ -439,14 +457,7 @@ function MapStyles() {
         m.styles.map((style) => (
           <div key={style.id} className={pages.infoRow} data-testid="map-style">
             <div className={pages.infoText}>
-              <input
-                className={`${pages.keyInput} ${styles.nameInput}`}
-                aria-label={t('workspace.server.style_name')}
-                disabled={readOnly}
-                value={style.name}
-                onChange={(e) => m.setStyles((prev) => prev.map((s) => (s.id === style.id ? { ...s, name: e.target.value } : s)))}
-                onBlur={(e) => void m.updateStyle(style.id, { name: e.target.value })}
-              />
+              <NameField label={t('workspace.server.style_name')} value={style.name} save={(name) => m.updateStyle(style.id, { name })} />
               <span className={pages.infoHelp}>{style.sourceType === 'upload' ? t('map_style_manager.source_upload') : t('map_style_manager.source_url')}</span>
             </div>
             {m.activeStyleId === style.id && (

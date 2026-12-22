@@ -60,7 +60,7 @@ export default function PrefsFrame({ categoryId, title, scope, icon, back, crumb
   return (
     <YouPageFrame title={title} scope={line} crumb={crumb} back={back ?? { label: t('workspace.tabs.you'), to: '/you' }} actions={actions}>
       {isPhone && line}
-      <SettingsCategoryContext.Provider value={{ categoryId, readOnly: viewOnly }}>
+      <SettingsCategoryContext.Provider value={{ categoryId, readOnly: viewOnly, title }}>
         {/* Number fields answer to this page only. */}
         <NumberInputScopeContext.Provider value={null}>{body}</NumberInputScopeContext.Provider>
       </SettingsCategoryContext.Provider>

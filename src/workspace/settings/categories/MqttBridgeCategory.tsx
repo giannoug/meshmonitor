@@ -66,7 +66,7 @@ const EDGE: Record<(typeof GEO_KEYS)[number], string> = { maxLat: 'north', minLa
 export default function MqttBridgeCategory(props: CategoryProps) {
   // A bridge has no radio frame, so no leave guard of the frame's: the page holds its own (#6365).
   return (
-    <PageLeaveGuard sourceId={props.sourceId}>
+    <PageLeaveGuard base={`/source/${encodeURIComponent(props.sourceId)}/settings`}>
       <BridgePage {...props} />
     </PageLeaveGuard>
   );

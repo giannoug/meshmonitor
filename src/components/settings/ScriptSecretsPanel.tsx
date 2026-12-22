@@ -31,7 +31,12 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
-const ScriptSecretsPanel: React.FC = () => {
+interface ScriptSecretsPanelProps {
+  /** Called with a discard function while a name or value is typed and not saved, and with null when nothing is (the Workspace asks before leaving). */
+  onUnsaved?(discard: (() => void) | null): void;
+}
+
+const ScriptSecretsPanel: React.FC<ScriptSecretsPanelProps> = ({ onUnsaved }) => {
   const { t } = useTranslation();
   const [secrets, setSecrets] = useState<SecretRow[]>([]);
   const [canStore, setCanStore] = useState(true);
@@ -47,6 +52,20 @@ const ScriptSecretsPanel: React.FC = () => {
   const [replaceValue, setReplaceValue] = useState('');
   const [replaceError, setReplaceError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+
+  const unsaved = newName !== '' || newValue !== '' || replaceValue !== '';
+  useEffect(() => {
+    onUnsaved?.(
+      unsaved
+        ? () => {
+            setNewName('');
+            setNewValue('');
+            setReplacing(null);
+            setReplaceValue('');
+          }
+        : null,
+    );
+  }, [unsaved, onUnsaved]);
 
   const load = useCallback(async () => {
     try {

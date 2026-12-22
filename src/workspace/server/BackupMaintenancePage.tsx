@@ -274,7 +274,7 @@ function BackupGroups() {
             </SettingRow>
             <SettingRow id="backup.maxBackups" label={t('system_backup.max_backups')} help={t('system_backup.max_backups_hint')}>
               <SavedLine status={keepStatus} />
-              <CommitOnBlur status={keepStatus}>
+              <CommitOnBlur status={keepStatus} label={t('system_backup.max_backups')} readOnly={!canSchedule}>
                 <SettingNumber value={keep} onChange={setKeep} min={1} max={365} readOnly={!canSchedule} />
               </CommitOnBlur>
             </SettingRow>
@@ -472,7 +472,7 @@ function RetentionRow({ field, ...props }: RowsProps & { field: (typeof RETENTIO
   return (
     <SettingRow id={`backup.${field.key}`} label={label}>
       <SavedLine status={status} />
-      <CommitOnBlur status={status}>
+      <CommitOnBlur status={status} label={label} readOnly={props.readOnly}>
         <SettingNumber value={value} onChange={set} min={7} max={365} readOnly={props.readOnly} />
       </CommitOnBlur>
       <span className={styles.unit}>{t('common.days')}</span>

@@ -16,7 +16,7 @@
  * Mesh impact: none on this page. A script runs only when an automation calls
  * it; the automation shows its own Sends line.
  */
-import { useRef, type ChangeEvent } from 'react';
+import { useCallback, useRef, useState, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import ScriptSecretsPanel from '../../components/settings/ScriptSecretsPanel';
 import { UiIcon } from '../../components/icons';
@@ -39,6 +39,7 @@ import SettingGroup from '../settings/kit/SettingGroup';
 import SettingSegmented from '../settings/kit/SettingSegmented';
 import { useIsPhone } from '../shell/useIsPhone';
 import ServerFrame from './ServerFrame';
+import { usePendingFields } from './usePendingFields';
 import pages from '../settings/categories/SettingsPages.module.css';
 import styles from './Server.module.css';
 
@@ -58,6 +59,9 @@ function Scripts() {
   const isPhone = useIsPhone();
   const inv = useScriptsInventory(appBasename);
   const file = useRef<HTMLInputElement>(null);
+  const [discardSecrets, setDiscardSecrets] = useState<(() => void) | null>(null);
+  const holdSecrets = useCallback((discard: (() => void) | null) => setDiscardSecrets(() => discard), []);
+  usePendingFields(discardSecrets ? [t('scripts.secrets.title', 'Script Secrets')] : [], () => discardSecrets?.());
   const deleting = inv.scripts.find((s) => s.filename === inv.confirmDelete) ?? null;
   const count = [
     t('workspace.server.scripts_count', { count: inv.scripts.length }),
@@ -135,7 +139,7 @@ function Scripts() {
 
       <Dependencies />
       {/* Today's panel as-is: it owns its state and the admin-only routes; the page is admin-gated. */}
-      <ScriptSecretsPanel />
+      <ScriptSecretsPanel onUnsaved={holdSecrets} />
 
       <ConfirmSheet
         open={deleting !== null}
@@ -179,6 +183,7 @@ function ScriptCard({ script: s, update, inv }: { script: InventoryScript; updat
     .filter(Boolean)
     .join(' · ');
   const draft = inv.sourceDraft[s.filename] ?? '';
+  usePendingFields(draft.trim() ? [t('workspace.server.script_source_label', { name: s.filename })] : [], () => inv.setSourceDraft((prev) => ({ ...prev, [s.filename]: '' })));
   const remove = (
     <button
       type="button"

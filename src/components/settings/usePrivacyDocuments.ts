@@ -48,11 +48,14 @@ export function usePrivacyDocuments() {
     void reload();
   }, [reload]);
 
-  const draftFor = (slug: PrivacyDocumentSlug): DocDraft =>
-    drafts[slug] ?? {
-      title: docs[slug]?.title ?? PRIVACY_LINK_FALLBACK_LABEL[slug],
-      content: docs[slug]?.content ?? '',
-    };
+  const storedFor = (slug: PrivacyDocumentSlug): DocDraft => ({
+    title: docs[slug]?.title ?? PRIVACY_LINK_FALLBACK_LABEL[slug],
+    content: docs[slug]?.content ?? '',
+  });
+
+  const draftFor = (slug: PrivacyDocumentSlug): DocDraft => drafts[slug] ?? storedFor(slug);
+
+  const discardDrafts = () => setDrafts({});
 
   const setDraft = (slug: PrivacyDocumentSlug, patch: Partial<DocDraft>) =>
     setDrafts((prev) => ({ ...prev, [slug]: { ...draftFor(slug), ...patch } }));
@@ -124,5 +127,5 @@ export function usePrivacyDocuments() {
     setError(null);
   };
 
-  return { docs, drafts, openSlug, setOpenSlug, busySlug, error, loaded, draftFor, setDraft, handleSave, handleDelete, handleFile };
+  return { docs, drafts, openSlug, setOpenSlug, busySlug, error, loaded, storedFor, draftFor, setDraft, discardDrafts, handleSave, handleDelete, handleFile };
 }

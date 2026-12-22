@@ -18,6 +18,7 @@ import { useServerSettings } from '../settings/useAutosaveSetting';
 import { useIsPhone } from '../shell/useIsPhone';
 import { useSaveSettings } from './settingsWrites';
 import ServerFrame from './ServerFrame';
+import { usePendingFields } from './usePendingFields';
 import pages from '../settings/categories/SettingsPages.module.css';
 import styles from './Server.module.css';
 
@@ -76,6 +77,15 @@ function AnalyticsForm() {
   const provider = draft?.provider ?? storedProvider;
   const config = draft?.config ?? parseConfig(storedConfig);
   const dirty = draft !== null && (draft.provider !== storedProvider || JSON.stringify(draft.config) !== JSON.stringify(parseConfig(storedConfig)));
+  const saved = parseConfig(storedConfig);
+  usePendingFields(
+    !dirty
+      ? []
+      : provider !== storedProvider
+        ? [t('settings.analytics_provider_label')]
+        : (FIELDS[provider] ?? []).filter((f) => (config[f.key] ?? '') !== (saved[f.key] ?? '')).map((f) => t(`settings.analytics_${f.i18n}_label`)),
+    () => setDraft(null),
+  );
   const edit = (next: { provider: string; config: Record<string, string> }) => {
     setStatus({ saved: false });
     setDraft(next);

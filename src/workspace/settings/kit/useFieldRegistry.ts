@@ -22,7 +22,7 @@ export const settingAnchor = (id: string) => `setting-${id}`;
 /** Whether the ⌘, hint says ⌘ (else Ctrl). */
 export const isMac = () => /Mac|iP(hone|ad|od)/.test(navigator.platform);
 
-export const SettingsCategoryContext = createContext<{ categoryId: string; readOnly: boolean } | null>(null);
+export const SettingsCategoryContext = createContext<{ categoryId: string; readOnly: boolean; title?: string } | null>(null);
 
 export const useSettingsCategory = () => useContext(SettingsCategoryContext);
 
