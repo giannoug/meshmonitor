@@ -75,9 +75,10 @@ const EXPECTED: Record<string, number> = {
   // (default automation), plus the responder and timer callers.
   'src/server/meshtasticManager.ts': 44,
   // Queue send + NodeInfo broadcast; origin follows triggeredByAutomation
-  // (the "Send Announcement" button is manual). Plus the scheduler tick and
-  // the single Announce on Start timer (#6365: one call site, was two).
-  'src/server/services/autoAnnounceService.ts': 4,
+  // (the "Send Announcement" button is manual). Plus one
+  // automation call the shared schedule makes for both the interval and
+  // Announce on Start (#6365).
+  'src/server/services/autoAnnounceService.ts': 3,
   // #5704: position requests to a newly flagged aircraft; tagged automation.
   'src/server/services/aircraftPositionRequestService.ts': 1,
   'src/server/services/autoFavoriteManagementService.ts': 1,
