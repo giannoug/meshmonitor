@@ -19,7 +19,7 @@
  *
  * Nothing here transmits.
  */
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { UiIcon } from '../../../components/icons';
 import { BaseMap } from '../../../components/map/BaseMap';
@@ -28,6 +28,7 @@ import { getAllTilesets, type TilesetId } from '../../../config/tilesets';
 import SettingGroup from '../../settings/kit/SettingGroup';
 import SettingRow from '../../settings/kit/SettingRow';
 import SettingSelect from '../../settings/kit/SettingSelect';
+import PageLeaveGuard from '../../settings/PageLeaveGuard';
 import { AutoNumber, AutoSelect, AutoToggle, SavedLine } from '../../settings/categories/autosave';
 import { useAutosaveSetting, useAutosaveValue } from '../../settings/useAutosaveSetting';
 import { useIsPhone } from '../../shell/useIsPhone';
@@ -35,7 +36,18 @@ import PrefsFrame from './PrefsFrame';
 import { int, notOff01, onText, text, useCanWriteSettings } from './prefValues';
 import styles from './Preferences.module.css';
 
+/** The page asks before a link, Back or a reload drops a number typed and not saved, as a Server page does (#6365). */
 export default function MapPrefsPage() {
+  const { t } = useTranslation();
+  const { pathname } = useLocation();
+  return (
+    <PageLeaveGuard base={pathname} exact message={t('workspace.server.unsaved_message')}>
+      <MapPrefs />
+    </PageLeaveGuard>
+  );
+}
+
+function MapPrefs() {
   const { t } = useTranslation();
   const isPhone = useIsPhone();
   const s = useSettings();
