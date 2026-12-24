@@ -196,6 +196,7 @@ describe('MeshCoreManager scheduler silent skips (#4547 WP3)', () => {
       const announceSettings: Record<string, string | null> = {
         meshcoreAutoAnnounceMessage: 'hello mesh',
         meshcoreAutoAnnounceChannelIndexes: '0',
+        meshcoreAutoAnnounceEnabled: 'true',
         meshcoreAutoAnnounceAdvertEnabled: 'true',
         meshcoreAutoAnnounceAdvertDelaySeconds: '30',
       };
@@ -223,6 +224,7 @@ describe('MeshCoreManager scheduler silent skips (#4547 WP3)', () => {
       const announceSettings: Record<string, string | null> = {
         meshcoreAutoAnnounceMessage: 'hello mesh',
         meshcoreAutoAnnounceChannelIndexes: '0',
+        meshcoreAutoAnnounceEnabled: 'true',
         meshcoreAutoAnnounceAdvertEnabled: 'true',
         meshcoreAutoAnnounceAdvertDelaySeconds: '30',
       };

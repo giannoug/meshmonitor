@@ -34,7 +34,11 @@ async function setup(extra: Record<string, string> = {}) {
   const text = vi.spyOn(a, 'sendAutomatedText').mockResolvedValue({ perTarget: [{ sentParts: 1 }], totalParts: 1 });
   const advert = vi.spyOn(a, 'sendAutomatedAdvert').mockResolvedValue({ sent: true });
   const drop = async (): Promise<void> => { await a.teardownTransportOnly(); };
-  return { m, text, advert, drop };
+  const save = async (settings: Record<string, string>) => {
+    for (const [k, v] of Object.entries(settings)) await databaseService.settings.setSourceSetting(sourceId, k, v);
+    await m.startAutoAnnounce('settingsSaved');
+  };
+  return { m, text, advert, drop, save };
 }
 
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r)); };
@@ -103,6 +107,22 @@ describe('MeshCore announcements across connects', () => {
     expect(text.mock.calls.length).toBeLessThanOrEqual(5);
   });
 
+  it('an announcement due in receive-only mode goes 30 s after the next connect with TX back on', async () => {
+    const { m, text, drop } = await setup();
+    let tx = true;
+    vi.spyOn(m, 'canTransmit').mockImplementation(() => tx);
+    await connect(m);
+    tx = false;
+    await wait(6 * H + S);
+    tx = true;
+    await drop();
+    await connect(m);
+    await wait(29 * S);
+    expect(text).not.toHaveBeenCalled();
+    await wait(2 * S);
+    expect(text).toHaveBeenCalledTimes(1);
+  });
+
   describe('the advert burst after an announcement', () => {
     const announced = async () => {
       const rig = await setup({ meshcoreAutoAnnounceAdvertEnabled: 'true', meshcoreAutoAnnounceAdvertDelaySeconds: '30' });
@@ -120,6 +140,33 @@ describe('MeshCore announcements across connects', () => {
       await wait(1 * S);
       expect(advert).toHaveBeenCalledTimes(1);
       await wait(60 * S);
+      expect(advert).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['meshcoreAutoAnnounceEnabled', 'meshcoreAutoAnnounceAdvertEnabled'])('is not sent after a save that turns %s off', async (key) => {
+      const { advert, save } = await announced();
+      await save({ [key]: 'false' });
+      await wait(60 * S);
+      expect(advert).not.toHaveBeenCalled();
+    });
+
+    it('is not sent when Auto Announce is turned off while the announcement is going out', async () => {
+      const { m, text, advert, save } = await setup({ meshcoreAutoAnnounceAdvertEnabled: 'true', meshcoreAutoAnnounceAdvertDelaySeconds: '30' });
+      await connect(m);
+      text.mockImplementationOnce(async () => {
+        await save({ meshcoreAutoAnnounceEnabled: 'false' });
+        return { perTarget: [{ sentParts: 1 }], totalParts: 1 };
+      });
+      await m.runAutoAnnounceCycle('interval');
+      await wait(60 * S);
+      expect(advert).not.toHaveBeenCalled();
+    });
+
+    it('follows "Send now" with Auto Announce off', async () => {
+      const { m, advert } = await setup({ meshcoreAutoAnnounceEnabled: 'false', meshcoreAutoAnnounceAdvertEnabled: 'true', meshcoreAutoAnnounceAdvertDelaySeconds: '30' });
+      await connect(m);
+      await m.runAutoAnnounceCycle('manual');
+      await wait(31 * S);
       expect(advert).toHaveBeenCalledTimes(1);
     });
 

@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Key repair** sends NodeInfo exchanges only for nodes on its own source.
 - **Auto Announce** (Meshtastic and MeshCore), interval mode: a reconnect or restart no longer starts a new interval. The next announcement comes one interval after the last one; if that time passed while the source was away, it goes out 30 seconds after the connect. Sources on a link that drops often, which rarely or never announced, now announce once per interval.
 - **MeshCore "Announce on connection"** sends at most one announcement an hour. It used to send one on every reconnect.
+- **Timer triggers** (Meshtastic and MeshCore) and Meshtastic "while inside" geofence triggers run once per tick. A connect and a save close together could arm them more than once. Those of a disabled, edited or deleted Meshtastic source now stop; they kept running until a restart.
 - **Delete by Distance:** a reconnect no longer runs an overdue check early; the wait already under way continues. A restart still catches up, 2 minutes later.
 - **Channel Database messages:** a non-admin can delete them with `channel_database:write`, `messages:write` on the source, and read access to the entry.
 

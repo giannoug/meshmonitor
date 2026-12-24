@@ -2098,7 +2098,7 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
     // So the device-side AppStart settles before chat goes out.
     onStartDelayMs: 2500,
     readMode: () => this.readAnnounceMode(),
-    canSend: () => this.connected,
+    canSend: () => this.connected && this.canTransmit(),
     send: (trigger) => this.runAutoAnnounceCycle(trigger),
   });
   private autoAnnounceLastRunAt: number = 0;
@@ -14538,7 +14538,8 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
 
   /**
    * The source disconnected: disarm the schedule and drop a pending advert
-   * burst. A save re-arms the schedule without this, so it keeps the advert.
+   * burst. A save re-arms the schedule without this, so it keeps the advert
+   * (the burst itself checks that it is still wanted).
    * Idempotent.
    */
   stopAutoAnnounce(): void {
@@ -14626,8 +14627,11 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
       );
       const delayRaw = await databaseService.settings.getSettingForSource(this.sourceId, 'meshcoreAutoAnnounceAdvertDelaySeconds');
       const delaySec = Math.max(0, Math.min(600, parseInt(delayRaw || '30', 10) || 30));
+      const isOn = async (key: string) => (await databaseService.settings.getSettingForSource(this.sourceId, key)) === 'true';
+      // "Send now" works with Auto Announce off, and so does its advert.
+      const needsAutoAnnounce = reason !== 'manual' || (await isOn('meshcoreAutoAnnounceEnabled'));
       if (this.autoAnnounceAdvertTimer) clearTimeout(this.autoAnnounceAdvertTimer);
-      this.autoAnnounceAdvertTimer = setTimeout(() => {
+      this.autoAnnounceAdvertTimer = setTimeout(async () => {
         this.autoAnnounceAdvertTimer = null;
         // Receive-only (#4547): first statement in this callback, before the
         // guarded sendAdvert() primitive — the flag can flip during the delay.
@@ -14635,14 +14639,18 @@ class MeshCoreManager extends EventEmitter implements ISourceManager {
           logger.debug(`⏭️ [MeshCore:${this.sourceId}] Auto-announce advert burst: Skipping - receive-only mode`);
           return;
         }
-        if (!this.connected) return;
-        void this.sendAutomatedAdvert(advertMode, 'Auto-announce advert burst').then((r) => {
+        try {
+          // A save during the delay keeps the burst, unless it turned it off (#6365).
+          if (!(await isOn('meshcoreAutoAnnounceAdvertEnabled'))) return;
+          if (needsAutoAnnounce && !(await isOn('meshcoreAutoAnnounceEnabled'))) return;
+          if (!this.connected) return;
+          const r = await this.sendAutomatedAdvert(advertMode, 'Auto-announce advert burst');
           if (!r.sent && r.reason) {
             logger.debug(`[MeshCore:${this.sourceId}] Auto-announce: advert burst not sent: ${r.reason}`);
           }
-        }).catch((err: Error) => {
-          logger.warn(`[MeshCore:${this.sourceId}] Auto-announce: advert burst failed: ${err.message}`);
-        });
+        } catch (err) {
+          logger.warn(`[MeshCore:${this.sourceId}] Auto-announce: advert burst failed: ${(err as Error).message}`);
+        }
       }, delaySec * 1000);
     }
 

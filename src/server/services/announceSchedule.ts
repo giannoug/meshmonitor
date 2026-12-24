@@ -18,6 +18,7 @@
  */
 import databaseService from '../../services/database.js';
 import { CronOrIntervalScheduler, type ScheduleMode } from './cronOrIntervalScheduler.js';
+import { MESHCORE_AUTO_ANNOUNCE_HOURS } from '../utils/schedulerInterval.js';
 import { logger } from '../../utils/logger.js';
 
 /**
@@ -42,11 +43,16 @@ export const START_ANNOUNCE_GUARD_MS = 60 * 60 * 1000;
  */
 export const ANNOUNCE_NEXT_AT_KEY = 'autoAnnounceNextAt';
 
+/** The longest interval either protocol allows. A plan further off than this is wrong. */
+const MAX_INTERVAL_MS = MESHCORE_AUTO_ANNOUNCE_HOURS.max * 60 * 60 * 1000;
+
 /**
  * Delay to the first interval announcement after a save. A save must never
  * make the next announcement earlier than it would have been without it:
- * - nothing planned (the feature was off, or a cron schedule was): one full
- *   interval from the save;
+ * - nothing planned (the feature was off, or a cron schedule was), or a plan
+ *   no interval can explain (the clock moved, a bad stored value; far enough
+ *   off, it would overflow the timer and send at once): one full interval from
+ *   the save;
  * - otherwise the later of the planned time and the persisted last
  *   announcement + the (new) interval. The last-announcement term is capped at
  *   one interval from now, so a timestamp in the future cannot push the
@@ -61,7 +67,7 @@ export function announceFirstTickAfterSaveMs(
   intervalMs: number,
   now: number,
 ): number {
-  if (plannedAt === null) return intervalMs;
+  if (plannedAt === null || plannedAt - now > MAX_INTERVAL_MS) return intervalMs;
   let nextAt = plannedAt;
   if (lastAnnouncementAt !== null) {
     nextAt = Math.max(nextAt, Math.min(lastAnnouncementAt + intervalMs, now + intervalMs));
