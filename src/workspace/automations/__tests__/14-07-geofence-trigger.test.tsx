@@ -11,6 +11,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expectBoard } from '../../test/boardChecks';
 import { joined } from '../../chat/__tests__/renderChat';
+import { athensFixture as A } from '../../__fixtures__/athens';
+import { g2AutomationSettings } from '../../__fixtures__/automations';
 import { AUTO, renderAutomations, settle, writes, nonGet } from './renderAutomations';
 
 vi.mock('../../../contexts/WebSocketContext', async (orig) => (await import('../../meshcore/__tests__/mocks')).wsMock(orig));
@@ -72,5 +74,16 @@ describe('14-07-geofence-trigger', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Clear shape' }));
     fireEvent.click(within(sheet).getByRole('button', { name: 'Done' }));
     expect(await within(sheet).findByText('Please define a geofence shape on the map')).toBeInTheDocument();
+  });
+
+  it('a viewer who uses miles reads the radius in miles, in the list and the sheet (#6365)', async () => {
+    renderAutomations(PAGE, { fixtures: { 'GET /api/settings': () => ({ ...A.settings, ...g2AutomationSettings, distanceUnit: 'mi' }) } });
+    await loaded();
+    // Kifisia home: 0.4 km.
+    expect(await screen.findByText(/^Circle 0\.25 mi · /)).toBeInTheDocument();
+    const sheet = await open(1, 'Kifisia home');
+    expect(within(sheet).getByText('Circle 0.25 mi')).toBeInTheDocument();
+    expect(within(sheet).getByLabelText('Radius (mi):')).toHaveAttribute('value', '0.25');
+    expect(within(sheet).queryByText(/km/)).toBeNull();
   });
 });

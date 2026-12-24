@@ -21,13 +21,19 @@
  * raw string, so formatting is asserted on getAttribute('value').
  */
 import { useState } from 'react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import GeofenceMapEditor from './GeofenceMapEditor';
 import type { GeofenceShape } from './auto-responder/types';
 import { GEOFENCE_RADIUS_KM_MAX } from './automationInputLimits';
 import { GEOFENCE_FIELD_COMMIT_DELAY_MS } from './geofenceEditorGeometry';
+
+const settings = vi.hoisted(() => ({ unit: 'km' as 'km' | 'mi' }));
+vi.mock('../contexts/SettingsContext', async (orig) => ({
+  ...(await orig<typeof import('../contexts/SettingsContext')>()),
+  useSettingsOptional: () => ({ distanceUnit: settings.unit }),
+}));
 
 // The map itself is out of scope; skip it (and the drawing layer's useMap()).
 vi.mock('./map/BaseMap', () => ({ BaseMap: () => <div data-testid="map" /> }));
@@ -61,6 +67,7 @@ const sentLats = (onChange: ReturnType<typeof vi.fn>) =>
     .map(s => s.center.lat);
 
 afterEach(() => {
+  settings.unit = 'km';
   vi.useRealTimers();
 });
 
@@ -306,5 +313,67 @@ describe('GeofenceMapEditor circle fields', () => {
     unmount();
     vi.advanceTimersByTime(GEOFENCE_FIELD_COMMIT_DELAY_MS * 2);
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+// The shape is stored in km whatever the viewer's Distance Unit (#6365).
+describe('GeofenceMapEditor radius in miles', () => {
+  const miles = () => screen.getByLabelText('automation.geofence_triggers.radius_mi') as HTMLInputElement;
+  const small: GeofenceShape = { type: 'circle', center: { lat: 26, lng: -80 }, radiusKm: 0.4 };
+  beforeEach(() => { settings.unit = 'mi'; });
+
+  it('shows the stored radius in miles', () => {
+    render(<Harness onChange={vi.fn()} />);
+    expect(shown(miles())).toBe('6.21');
+    expect(screen.queryByLabelText('automation.geofence_triggers.radius_km')).toBeNull();
+  });
+
+  it('stores what is typed in km', () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    fireEvent.change(miles(), { target: { value: '2' } });
+    fireEvent.blur(miles());
+    const sent = onChange.mock.calls.at(-1)![0] as Extract<GeofenceShape, { type: 'circle' }>;
+    expect(sent.radiusKm).toBeCloseTo(3.21869, 4);
+    expect(shown(miles())).toBe('2.00');
+  });
+
+  it('keeps the exact radius when it was not edited', () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} start={small} />);
+    expect(shown(miles())).toBe('0.25');
+    fireEvent.blur(miles());
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.change(lat(), { target: { value: '27' } });
+    fireEvent.blur(lat());
+    expect(onChange).toHaveBeenLastCalledWith({ ...small, center: { lat: 27, lng: -80 } });
+  });
+
+  it('clamps at the same largest radius', () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    fireEvent.change(miles(), { target: { value: '99999' } });
+    fireEvent.blur(miles());
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ radiusKm: GEOFENCE_RADIUS_KM_MAX }));
+    expect(shown(miles())).toBe('12436.74');
+  });
+
+  it('a circle typed without a radius still gets the 10 km default', () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} start={null} />);
+    fireEvent.change(lat(), { target: { value: '26' } });
+    fireEvent.change(lng(), { target: { value: '-80' } });
+    fireEvent.blur(lng());
+    expect(onChange).toHaveBeenLastCalledWith(initial);
+    expect(shown(miles())).toBe('6.21');
+  });
+
+  it('follows a unit that loads or changes while the editor is open', () => {
+    settings.unit = 'km';
+    const { rerender } = render(<GeofenceMapEditor shape={small} shapeType="circle" onShapeChange={vi.fn()} />);
+    expect(shown(radius())).toBe('0.40');
+    settings.unit = 'mi';
+    rerender(<GeofenceMapEditor shape={small} shapeType="circle" onShapeChange={vi.fn()} nodePositions={[]} />);
+    expect(shown(miles())).toBe('0.25');
   });
 });

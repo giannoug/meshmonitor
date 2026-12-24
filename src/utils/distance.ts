@@ -42,6 +42,13 @@ export function kmToMiles(km: number): number {
 }
 
 /**
+ * Convert miles to kilometers (inverse of kmToMiles)
+ */
+export function milesToKm(miles: number): number {
+  return miles / 0.621371;
+}
+
+/**
  * Format distance for display based on user preference
  * @param km Distance in kilometers
  * @param unit 'km' or 'mi'

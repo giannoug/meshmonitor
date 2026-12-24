@@ -51,7 +51,7 @@ import SettingSegmented from '../settings/kit/SettingSegmented';
 import { useIsPhone } from '../shell/useIsPhone';
 import { BuiltinView, type BuiltinPartProps } from '../meshcore/automations/BuiltinPage';
 import type { Field, Values } from '../meshcore/automations/builtins';
-import type { MeshtasticBuiltin } from './builtins';
+import { circleText, type MeshtasticBuiltin } from './builtins';
 import { nodeName, scriptsQuery, type ApiNode } from './useBuiltins';
 import kit from '../settings/kit/kit.module.css';
 import styles from '../meshcore/McTools.module.css';
@@ -927,6 +927,7 @@ function TimerTest({ item }: { item: Values }) {
 function GeofenceParts({ item, set, nodes }: { item: Values; set(item: Values): void; nodes: ApiNode[] }) {
   const { t } = useTranslation();
   const isPhone = useIsPhone();
+  const { distanceUnit } = useSettings();
   const g = item as unknown as GeofenceTrigger;
   const [shapeType, setShapeType] = useState<'circle' | 'polygon'>(g.shape?.type ?? 'circle');
   const [search, setSearch] = useState('');
@@ -950,7 +951,7 @@ function GeofenceParts({ item, set, nodes }: { item: Values; set(item: Values): 
         </div>
         <div className={mine.inline}>
           <span className={styles.muted}>
-            {g.shape?.type === 'polygon' ? t('workspace.automations.vertices', { count: g.shape.vertices.length }) : g.shape?.type === 'circle' ? t('workspace.automations.circle_km', { km: g.shape.radiusKm }) : t('workspace.automations.no_shape')}
+            {g.shape?.type === 'polygon' ? t('workspace.automations.vertices', { count: g.shape.vertices.length }) : g.shape?.type === 'circle' ? circleText(t, g.shape.radiusKm, distanceUnit) : t('workspace.automations.no_shape')}
           </span>
           <button type="button" className={styles.button} disabled={!g.shape} onClick={() => set({ ...item, shape: null })}>
             <UiIcon name="close" size={14} /> {t('workspace.automations.clear_shape')}

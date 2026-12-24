@@ -9,6 +9,8 @@ import styles from './GeofenceMapEditor.module.css';
 import { GEOFENCE_RADIUS_KM_MAX } from './automationInputLimits';
 import { UiIcon } from './icons';
 import { escapeHtml } from '../utils/escapeHtml.js';
+import { useSettingsOptional } from '../contexts/SettingsContext';
+import { kmToMiles, milesToKm } from '../utils/distance';
 import {
   circleEdgePoint,
   clampRadiusMeters,
@@ -377,7 +379,15 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
   const { t } = useTranslation();
   const [centerLat, setCenterLat] = useState<string>('');
   const [centerLng, setCenterLng] = useState<string>('');
-  const [radiusKm, setRadiusKm] = useState<string>('');
+  const [radiusDraft, setRadiusDraft] = useState<string>('');
+  // The shape is in km; the radius field is in the viewer's Distance Unit (#6365).
+  const miles = useSettingsOptional()?.distanceUnit === 'mi';
+  const radiusShown = useCallback((km: number) => (miles ? kmToMiles(km) : km).toFixed(2), [miles]);
+  /** A typed radius in km. Miles text still showing `currentKm` keeps it: 0.25 mi is not exactly 0.4 km. */
+  const radiusFromText = (text: string, currentKm?: number) => {
+    if (!miles) return parseFloat(text);
+    return currentKm !== undefined && text === radiusShown(currentKm) ? currentKm : milesToKm(parseFloat(text));
+  };
 
   // The debounced commit fires outside the render that scheduled it, so it
   // reads the latest draft text and shape from refs, not a stale closure.
@@ -389,7 +399,7 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
     draftRef.current = { ...draftRef.current, [field]: value };
     if (field === 'lat') setCenterLat(value);
     else if (field === 'lng') setCenterLng(value);
-    else setRadiusKm(value);
+    else setRadiusDraft(value);
   }, []);
 
   const cancelPendingCommit = useCallback(() => {
@@ -407,22 +417,25 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
   // change from somewhere else (the map, a trigger loaded for editing) or a
   // blur rewrites the text.
   const lastEmittedRef = useRef<GeofenceShape | null>(null);
+  const shownInRef = useRef(radiusShown);
 
   useEffect(() => {
     shapeRef.current = shape;
-    if (shape !== null && shape === lastEmittedRef.current) return;
+    const sameUnit = shownInRef.current === radiusShown;
+    shownInRef.current = radiusShown;
+    if (shape !== null && shape === lastEmittedRef.current && sameUnit) return;
     // A change from elsewhere (a map drag) wins over a half-typed value.
     cancelPendingCommit();
     if (shape && shape.type === 'circle') {
       setDraft('lat', shape.center.lat.toFixed(6));
       setDraft('lng', shape.center.lng.toFixed(6));
-      setDraft('radius', shape.radiusKm.toFixed(2));
+      setDraft('radius', radiusShown(shape.radiusKm));
     } else {
       setDraft('lat', '');
       setDraft('lng', '');
       setDraft('radius', '');
     }
-  }, [shape, cancelPendingCommit, setDraft]);
+  }, [shape, cancelPendingCommit, setDraft, radiusShown]);
 
   const emit = (next: GeofenceShape) => {
     lastEmittedRef.current = next;
@@ -449,8 +462,8 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
       if (!isValidCoordinate(latText, -90, 90) || !isValidCoordinate(lngText, -180, 180)) return null;
       const radiusEmpty = radiusText.trim() === '';
       if (!radiusEmpty && isInvalidRadius(radiusText)) return null;
-      const radius = radiusEmpty ? DEFAULT_RADIUS_KM : parseFloat(radiusText);
-      if (radiusEmpty) setDraft('radius', DEFAULT_RADIUS_KM.toFixed(2));
+      const radius = radiusEmpty ? DEFAULT_RADIUS_KM : radiusFromText(radiusText);
+      if (radiusEmpty) setDraft('radius', radiusShown(DEFAULT_RADIUS_KM));
       const created: CircleShape = {
         type: 'circle',
         center: { lat: parseFloat(latText), lng: parseFloat(lngText) },
@@ -468,7 +481,7 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
       },
       // Radius above the max is clamped rather than refused.
       radiusKm: radiusText.trim() !== '' && !isInvalidRadius(radiusText)
-        ? Math.min(GEOFENCE_RADIUS_KM_MAX, parseFloat(radiusText))
+        ? Math.min(GEOFENCE_RADIUS_KM_MAX, radiusFromText(radiusText, circle.radiusKm))
         : circle.radiusKm,
     };
     if (
@@ -505,8 +518,8 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
     if (text.trim() === '') return;
     if (field === 'radius') {
       if (isInvalidRadius(text)) return;
-      const value = committed ? committed.radiusKm : Math.min(GEOFENCE_RADIUS_KM_MAX, parseFloat(text));
-      setDraft('radius', value.toFixed(2));
+      const value = committed ? committed.radiusKm : Math.min(GEOFENCE_RADIUS_KM_MAX, radiusFromText(text));
+      setDraft('radius', radiusShown(value));
       return;
     }
     const [min, max] = field === 'lat' ? [-90, 90] : [-180, 180];
@@ -539,7 +552,7 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
   // last valid centre. Say so next to the field instead of failing silently.
   const latInvalid = isOutOfRange(centerLat, -90, 90);
   const lngInvalid = isOutOfRange(centerLng, -180, 180);
-  const radiusInvalid = isInvalidRadius(radiusKm);
+  const radiusInvalid = isInvalidRadius(radiusDraft);
   const fieldId = useId();
   const latId = `${fieldId}-lat`;
   const lngId = `${fieldId}-lng`;
@@ -622,15 +635,15 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
 
           <div className={styles.field}>
             <label htmlFor={radiusId} className={styles.fieldLabel}>
-              {t('automation.geofence_triggers.radius_km')}
+              {t(miles ? 'automation.geofence_triggers.radius_mi' : 'automation.geofence_triggers.radius_km')}
             </label>
             <input
               id={radiusId}
               type="number"
               step="0.01"
               min="0.01"
-              max={GEOFENCE_RADIUS_KM_MAX}
-              value={radiusKm}
+              max={miles ? kmToMiles(GEOFENCE_RADIUS_KM_MAX) : GEOFENCE_RADIUS_KM_MAX}
+              value={radiusDraft}
               onChange={(e) => handleFieldChange('radius', e.target.value)}
               onBlur={() => handleFieldCommit('radius')}
               onKeyDown={handleFieldKeyDown('radius')}
@@ -638,7 +651,7 @@ const GeofenceMapEditor: React.FC<GeofenceMapEditorProps> = ({
               className={radiusInvalid ? `${styles.fieldInput} ${styles.fieldInputInvalid}` : styles.fieldInput}
               aria-invalid={radiusInvalid || undefined}
               aria-describedby={radiusInvalid ? `${radiusId}-error` : undefined}
-              placeholder="10.00"
+              placeholder={radiusShown(DEFAULT_RADIUS_KM)}
             />
             {radiusInvalid && (
               <div id={`${radiusId}-error`} className={styles.fieldError} role="alert">

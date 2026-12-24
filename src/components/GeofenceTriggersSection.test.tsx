@@ -9,6 +9,12 @@ import GeofenceTriggersSection from './GeofenceTriggersSection';
 import { GeofenceTrigger } from './auto-responder/types.js';
 import { Channel } from '../types/device.js';
 
+const settings = vi.hoisted(() => ({ unit: 'km' as 'km' | 'mi' }));
+vi.mock('../contexts/SettingsContext', async (orig) => ({
+  ...(await orig<typeof import('../contexts/SettingsContext')>()),
+  useSettingsOptional: () => ({ distanceUnit: settings.unit }),
+}));
+
 // Mock the useCsrfFetch hook
 const mockCsrfFetch = vi.fn();
 vi.mock('../hooks/useCsrfFetch', () => ({
@@ -126,6 +132,16 @@ describe('GeofenceTriggersSection Component', () => {
 
       // Should show the existing triggers heading with count
       expect(screen.getByText(/automation\.geofence_triggers\.existing/)).toBeInTheDocument();
+    });
+
+    it('shows the radius in miles for a viewer who uses miles (#6365)', () => {
+      settings.unit = 'mi';
+      try {
+        render(<GeofenceTriggersSection {...defaultProps} triggers={[sampleTrigger]} />);
+        expect(screen.getByText(/Circle \(3\.1 mi\)/)).toBeInTheDocument();
+      } finally {
+        settings.unit = 'km';
+      }
     });
 
     it('should render a polygon trigger with vertex count', () => {

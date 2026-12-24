@@ -19,6 +19,8 @@ import { NumberInput } from './common/NumberInput';
 import { NumberInputScope } from './common/NumberInputScope';
 import { useNumberInputScope } from './common/numberInputScopeContext';
 import GeofenceMapEditor from './GeofenceMapEditor';
+import { useSettingsOptional } from '../contexts/SettingsContext';
+import { formatDistance } from '../utils/distance';
 import GeofenceNodeSelector from './GeofenceNodeSelector';
 import ScriptTestModal from './ScriptTestModal';
 import apiService from '../services/api';
@@ -69,6 +71,7 @@ const GeofenceTriggersSection: React.FC<GeofenceTriggersSectionProps> = ({
   onTriggersChange,
 }) => {
   const { t } = useTranslation();
+  const distanceUnit = useSettingsOptional()?.distanceUnit ?? 'km';
   const csrfFetch = useCsrfFetch();
   const sourceQuery = useSourceQuery();
   const { showToast } = useToast();
@@ -317,7 +320,7 @@ const GeofenceTriggersSection: React.FC<GeofenceTriggersSectionProps> = ({
 
   const shapeLabel = (shape: GeofenceShape) => {
     if (shape.type === 'circle') {
-      return `Circle (${shape.radiusKm.toFixed(1)} km)`;
+      return `Circle (${formatDistance(shape.radiusKm, distanceUnit)})`;
     }
     return `Polygon (${shape.vertices.length} vertices)`;
   };
