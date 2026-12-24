@@ -94,7 +94,7 @@ describe('o3-security', () => {
     await loaded();
     const button = screen.getByRole('button', { name: 'Send a DM to Glyfada Beach' });
     expect(button).toBeDisabled();
-    expect(screen.getAllByText('You need messages:write permission to send notifications').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('You need write access to Messages & DM to send notifications.').length).toBeGreaterThan(0);
     // Without security:write there is no Scan now and no digest.
     expect(screen.queryByRole('button', { name: 'Scan now' })).toBeNull();
     expect(screen.queryByText('Security Digest')).toBeNull();
