@@ -267,4 +267,53 @@ describe('MeshtasticManager — announce scheduler lifecycle (#3962 Phase 4.2a P
 
     expect(service.running).toBe(false);
   });
+
+  // The scheduler starts are spread over 55 s after a connect (#6365).
+  describe('a source that goes away while its schedulers are still starting', () => {
+    const SPREAD_MS = SCHEDULER_STAGGER_MS * 12;
+    const connect = async (mgr: MeshtasticManager) => {
+      (mgr as any).transport = makeMockTransport();
+      await (mgr as any).handleConnected();
+      (mgr as any).configCaptureComplete = true;
+      (mgr as any).onConfigCaptureComplete();
+    };
+    /** Spies on every start that is still waiting its turn. */
+    const starts = (mgr: MeshtasticManager) => [
+      'startTracerouteScheduler', 'startRemoteAdminScanner', 'startTimeSyncScheduler', 'startLocalStatsScheduler',
+      'startTimeOffsetScheduler', 'startAnnounceScheduler', 'startTimerScheduler', 'startKeyRepairScheduler',
+      'startDistanceDeleteScheduler', 'startRemoteLocalStatsScheduler', 'requestConfig', 'requestAllModuleConfigs',
+      'autoFavoriteSweep',
+    ].map((name) => ({ name, spy: vi.spyOn(mgr as any, name).mockResolvedValue(undefined) }));
+    const called = (spies: ReturnType<typeof starts>) =>
+      spies.filter(({ spy }) => spy.mock.calls.length > 0).map(({ name }) => name);
+
+    it.each([
+      ['teardown', (mgr: MeshtasticManager) => mgr.stop()],
+      ['user disconnect', (mgr: MeshtasticManager) => mgr.userDisconnect()],
+    ])('a %s starts none of the rest', async (_what, end) => {
+      const mgr = new MeshtasticManager('test-stagger');
+      const spies = starts(mgr);
+      await connect(mgr);
+      await end(mgr);
+      await vi.advanceTimersByTimeAsync(SPREAD_MS);
+      expect(called(spies)).toEqual([]);
+
+      // The next connect starts them all.
+      await connect(mgr);
+      await vi.advanceTimersByTimeAsync(SPREAD_MS);
+      expect(called(spies)).toEqual(spies.map(({ name }) => name));
+    });
+
+    it('a link that drops and comes back inside the spread still starts them all', async () => {
+      const mgr = new MeshtasticManager('test-stagger-flaky');
+      const spies = starts(mgr);
+      for (let i = 0; i < 6; i++) {
+        await connect(mgr);
+        await vi.advanceTimersByTimeAsync(SCHEDULER_STAGGER_MS * 2);
+        await (mgr as any).handleDisconnected();
+      }
+      expect(called(spies)).toContain('startAnnounceScheduler');
+      expect(called(spies)).toContain('startTimerScheduler');
+    });
+  });
 });

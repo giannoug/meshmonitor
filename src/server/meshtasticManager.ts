@@ -1219,6 +1219,8 @@ class MeshtasticManager implements ISourceManager {
   private timerSchedulerGeneration = 0;
   private geofenceNodeState: Map<string, Set<number>> = new Map(); // geofenceId -> set of nodeNums currently inside
   private geofenceWhileInsideTimers: Map<string, NodeJS.Timeout> = new Map(); // geofenceId -> interval timer
+  /** Raised by every start and stop: a start that is still reading and finds a newer number arms nothing. */
+  private geofenceGeneration = 0;
   private geofenceCooldowns: Map<string, number> = new Map(); // "triggerId:nodeNum" -> firedAt timestamp
   private pendingAutoTraceroutes: Set<number> = new Set(); // Track auto-traceroute targets for logging
   private pendingAutoresponderTraceroutes: Map<number, {
@@ -1451,6 +1453,8 @@ class MeshtasticManager implements ISourceManager {
   private initConfigCache: Array<{ type: string; data: Uint8Array }> = [];  // Store raw FromRadio messages with type metadata during init
   private isCapturingInitConfig = false;  // Flag to track when we're capturing messages
   private configCaptureComplete = false;  // Flag to track when capture is done
+  /** Scheduler starts of this connection still waiting for their turn (#2474). */
+  private readonly pendingSchedulerStarts = new Set<NodeJS.Timeout>();
   private onConfigCaptureComplete: (() => void) | null = null;  // Callback for when config capture completes
   private externalConfigCaptureCallback: (() => void) | null = null;  // External callback (e.g., virtual node server init)
   private channel0Exists = false;  // Cache for channel 0 existence check to avoid repeated DB queries
@@ -2706,27 +2710,27 @@ class MeshtasticManager implements ISourceManager {
         // for this connection before the first scheduler tick.
         this.refreshTracerouteEventDrivenSettings({ reseedRoutes: true }).catch(e =>
           logger.error('❌ Error loading event-driven traceroute settings:', e));
-        setTimeout(() => this.startTracerouteScheduler().catch(e =>
+        this.startSchedulerLater(() => this.startTracerouteScheduler().catch(e =>
           logger.error('❌ Error starting traceroute scheduler:', e)), S * 1);
         if (passive) {
           logger.debug('🟢 [passive] Skipping remote admin scanner — outbound queries to device');
         } else {
-          setTimeout(() => this.startRemoteAdminScanner().catch(e =>
+          this.startSchedulerLater(() => this.startRemoteAdminScanner().catch(e =>
             logger.error('❌ Error starting remote admin scanner:', e)), S * 2);
         }
         if (passive) {
           logger.debug('🟢 [passive] Skipping time sync scheduler — outbound time corrections to device');
         } else {
-          setTimeout(() => this.startTimeSyncScheduler().catch(e =>
+          this.startSchedulerLater(() => this.startTimeSyncScheduler().catch(e =>
             logger.error('❌ Error starting time sync scheduler:', e)), S * 3);
         }
-        setTimeout(() => this.startLocalStatsScheduler(), S * 4);
-        setTimeout(() => this.startTimeOffsetScheduler(), S * 5);
+        this.startSchedulerLater(() => this.startLocalStatsScheduler(), S * 4);
+        this.startSchedulerLater(() => this.startTimeOffsetScheduler(), S * 5);
         // 'startup': the only reason that may arm Announce on Start (a save
         // never sends one).
-        setTimeout(() => this.startAnnounceScheduler('startup').catch(e =>
+        this.startSchedulerLater(() => this.startAnnounceScheduler('startup').catch(e =>
           logger.error('❌ Error starting announce scheduler:', e)), S * 6);
-        setTimeout(() => this.startTimerScheduler().catch(e =>
+        this.startSchedulerLater(() => this.startTimerScheduler().catch(e =>
           logger.error('❌ Error starting timer scheduler:', e)), S * 7);
 
         // Load the airtime cutoff settings (local values, no outbound traffic)
@@ -2738,10 +2742,10 @@ class MeshtasticManager implements ISourceManager {
           logger.error('❌ Error initializing geofence engine:', e));
 
         // Start auto key repair scheduler
-        setTimeout(() => this.startKeyRepairScheduler(), S * 8);
+        this.startSchedulerLater(() => this.startKeyRepairScheduler(), S * 8);
 
         // Start auto-delete-by-distance scheduler (per-source)
-        setTimeout(() => this.startDistanceDeleteScheduler().catch(e =>
+        this.startSchedulerLater(() => this.startDistanceDeleteScheduler().catch(e =>
           logger.error('❌ Error starting distance delete scheduler:', e)), S * 9);
 
         // Start remote LocalStats request scheduler (per-source, issue #3398).
@@ -2749,7 +2753,7 @@ class MeshtasticManager implements ISourceManager {
         if (passive) {
           logger.debug('🟢 [passive] Skipping remote LocalStats scheduler — outbound queries to mesh');
         } else {
-          setTimeout(() => this.startRemoteLocalStatsScheduler().catch(e =>
+          this.startSchedulerLater(() => this.startRemoteLocalStatsScheduler().catch(e =>
             logger.error('❌ Error starting remote LocalStats scheduler:', e)), S * 10);
         }
 
@@ -2759,7 +2763,7 @@ class MeshtasticManager implements ISourceManager {
         if (passive) {
           logger.debug('🟢 [passive] Skipping LoRa config request — outbound to device');
         } else {
-          setTimeout(async () => {
+          this.startSchedulerLater(async () => {
             try {
               logger.debug('📡 Requesting LoRa config from device...');
               await this.requestConfig(5); // LORA_CONFIG = 5
@@ -2773,7 +2777,7 @@ class MeshtasticManager implements ISourceManager {
         if (passive) {
           logger.debug('🟢 [passive] Skipping all-module-configs request — outbound to device');
         } else if (!this.moduleConfigsEverFetched) {
-          setTimeout(async () => {
+          this.startSchedulerLater(async () => {
             try {
               logger.debug('📦 Requesting all module configs for backup...');
               await this.requestAllModuleConfigs();
@@ -2790,7 +2794,7 @@ class MeshtasticManager implements ISourceManager {
         this.armAutoFavoriteSweep();
 
         // Run initial sweep after all schedulers have started
-        setTimeout(() => {
+        this.startSchedulerLater(() => {
           this.autoFavoriteSweep().catch(error => {
             logger.error('❌ Error in initial auto-favorite sweep:', error);
           });
@@ -2809,6 +2813,24 @@ class MeshtasticManager implements ISourceManager {
       logger.error('❌ Failed to request configuration:', error);
       await this.ensureBasicSetup();
     }
+  }
+
+  /**
+   * Runs a scheduler start after its stagger delay. A dropped link keeps it, so
+   * a link that drops within the spread still gets every scheduler; a
+   * disconnect or a teardown cancels it.
+   */
+  private startSchedulerLater(start: () => unknown, delayMs: number): void {
+    const timer = setTimeout(() => {
+      this.pendingSchedulerStarts.delete(timer);
+      start();
+    }, delayMs);
+    this.pendingSchedulerStarts.add(timer);
+  }
+
+  private cancelPendingSchedulerStarts(): void {
+    this.pendingSchedulerStarts.forEach((timer) => clearTimeout(timer));
+    this.pendingSchedulerStarts.clear();
   }
 
   /** Seconds since the current config sync started, or 'unknown' if none is. */
@@ -3142,8 +3164,11 @@ class MeshtasticManager implements ISourceManager {
 
     // Timer triggers too: stop() (a disabled, edited or deleted source) comes
     // through here, and a trigger left armed would go on running its script.
-    // handleConnected() arms them again.
+    // handleConnected() arms them again. The same goes for geofence timers
+    // and for schedulers still waiting for their staggered start.
     this.stopTimerScheduler();
+    this.stopGeofenceTimers();
+    this.cancelPendingSchedulerStarts();
 
     // Stop LocalStats collection
     this.stopLocalStatsScheduler();
@@ -4953,6 +4978,13 @@ class MeshtasticManager implements ISourceManager {
 
   // ─── Geofence Engine ───────────────────────────────────────────────────
 
+  /** Cancel the "while inside" timers and any start still reading the DB. */
+  private stopGeofenceTimers(): void {
+    this.geofenceGeneration++;
+    this.geofenceWhileInsideTimers.forEach(timer => clearInterval(timer));
+    this.geofenceWhileInsideTimers.clear();
+  }
+
   /**
    * Initialize the geofence engine. Loads triggers from settings,
    * computes initial inside/outside state from current node positions
@@ -4960,8 +4992,8 @@ class MeshtasticManager implements ISourceManager {
    */
   private async initGeofenceEngine(): Promise<void> {
     // Clear existing state and timers
-    this.geofenceWhileInsideTimers.forEach(timer => clearInterval(timer));
-    this.geofenceWhileInsideTimers.clear();
+    this.stopGeofenceTimers();
+    const generation = this.geofenceGeneration;
     this.geofenceNodeState.clear();
 
     // Load persisted cooldowns from database (async, populate in background)
@@ -5002,6 +5034,8 @@ class MeshtasticManager implements ISourceManager {
     const allNodes = await databaseService.nodes.getAllNodes(this.sourceId);
     // #5363: sign-flip corrected point when correction is on for this source.
     const signFlipCtx = await getCachedSignFlipContext(this.sourceId);
+    // A newer start (a save) or a stop came in while this one was reading.
+    if (generation !== this.geofenceGeneration) return;
     for (const trigger of enabledTriggers) {
       const insideSet = new Set<number>();
       for (const node of allNodes) {
@@ -17543,6 +17577,8 @@ class MeshtasticManager implements ISourceManager {
     this.autoAnnounceService.stop();
 
     this.stopTimerScheduler();
+    this.stopGeofenceTimers();
+    this.cancelPendingSchedulerStarts();
 
     // Cancel any pending config-complete fallback timer (#3962 Phase 4.2b C2
     // leak fix) — an operator disconnect mid-ConfigSync must not leave one
