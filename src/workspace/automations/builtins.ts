@@ -16,6 +16,7 @@ import { getPath, type Builtin, type Field, type Option, type Values } from '../
 import { builtinTable as meshcoreTable } from '../meshcore/automations/builtins';
 import { settingsToMatrix, matrixToSettings, type AutoAckMatrix } from '../../utils/autoAckMatrix';
 import { hasRE2IncompatibleConstructs } from '../../utils/autoAckRegex';
+import { kmToMiles } from '../../utils/distance';
 import { hopLimitSettingValue, HOP_LIMIT_OVERRIDE_MAX } from '../../utils/hopLimitOverride';
 import { resolveAutoAckMaxResponses, AUTO_ACK_MAX_RESPONSES_MAX, AUTO_ACK_MAX_RESPONSES_MIN } from '../../utils/autoAckMaxResponses';
 import { HOP_EMOJI_SETTING_MAX_LENGTH } from '../../utils/hopEmoji';
@@ -428,7 +429,7 @@ export function builtinTable(t: TFunction, ctx: MeshtasticCtx): MeshtasticBuilti
             confirmLabel: t('common.remove', 'Remove'),
           }),
           itemTitle: (x) => String(x.name || t('workspace.automations.new_trigger')),
-          itemSub: (x) => geofenceSub(t, x as unknown as GeofenceTrigger, channelName),
+          itemSub: (x) => geofenceSub(t, x as unknown as GeofenceTrigger, channelName, ctx.distanceUnit),
           newItem: () => ({
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`, name: '', enabled: true, shape: null, event: 'entry',
             nodeFilter: { type: 'all' }, responseType: 'text', response: '', channel: 'dm', verifyResponse: false,
@@ -1076,9 +1077,15 @@ export function finalizeGeofence(x: GeofenceTrigger): GeofenceTrigger {
   };
 }
 
-function geofenceSub(t: TFunction, g: GeofenceTrigger, channelName: (id: number) => string): string {
+/** A circle's size in the viewer's Distance Unit; the shape itself stays in km. */
+export const circleText = (t: TFunction, km: number, distanceUnit?: 'km' | 'mi') =>
+  distanceUnit === 'mi'
+    ? t('workspace.automations.circle_mi', { mi: Number(kmToMiles(km).toFixed(2)) })
+    : t('workspace.automations.circle_km', { km });
+
+function geofenceSub(t: TFunction, g: GeofenceTrigger, channelName: (id: number) => string, distanceUnit?: 'km' | 'mi'): string {
   const shape = g.shape?.type === 'circle'
-    ? t('workspace.automations.circle_km', { km: g.shape.radiusKm })
+    ? circleText(t, g.shape.radiusKm, distanceUnit)
     : g.shape?.type === 'polygon' ? t('workspace.automations.polygon') : '—';
   const nodes = g.nodeFilter?.type === 'selected' ? t('workspace.meshcore.auto.nodes_count', { count: g.nodeFilter.nodeNums.length }) : t('workspace.automations.all_nodes');
   const where = g.channel === 'dm' ? t('workspace.automations.direct_message') : g.channel === 'none' ? t('workspace.automations.no_mesh_output') : channelName(Number(g.channel));

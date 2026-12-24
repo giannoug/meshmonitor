@@ -14,6 +14,7 @@ vi.mock('../hooks/useCsrfFetch', () => ({ useCsrfFetch: () => vi.fn() }));
 vi.mock('./ToastContainer', () => ({ useToast: () => ({ showToast: vi.fn() }) }));
 vi.mock('../hooks/useSourceQuery', () => ({ useSourceQuery: () => '' }));
 vi.mock('../hooks/useSaveBar', () => ({ useSaveBar: () => undefined }));
+vi.mock('../contexts/SettingsContext', () => ({ useSettingsOptional: () => undefined }));
 vi.mock('../services/api', () => ({ default: { get: vi.fn().mockResolvedValue({ scripts: [] }) } }));
 vi.mock('./GeofenceMapEditor', () => ({ default: () => <div data-testid="geofence-map-editor" /> }));
 vi.mock('./GeofenceNodeSelector', () => ({ default: () => <div data-testid="geofence-node-selector" /> }));

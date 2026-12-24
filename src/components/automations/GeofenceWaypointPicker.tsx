@@ -8,6 +8,8 @@
  */
 import { useEffect, useState } from 'react';
 import apiService from '../../services/api';
+import { useSettingsOptional } from '../../contexts/SettingsContext';
+import { kmToMiles, milesToKm } from '../../utils/distance';
 import { NumberInput } from '../common/NumberInput';
 import type { SourceOption } from './AutomationBuilder';
 import { isCompleteAnchor, type GeofenceWaypointAnchor } from './geofenceAnchor';
@@ -32,6 +34,8 @@ export default function GeofenceWaypointPicker({ value, sources, onChange }: {
 
   const sourceId = value?.sourceId ?? '';
   const radiusKm = value?.radiusKm ?? DEFAULT_RADIUS_KM;
+  // Stored in km, shown in the viewer's Distance Unit (#6365).
+  const miles = useSettingsOptional()?.distanceUnit === 'mi';
 
   // Reload whenever the chosen source changes. A source with no waypoints is a
   // normal state, not an error — it just leaves nothing to anchor to.
@@ -106,14 +110,14 @@ export default function GeofenceWaypointPicker({ value, sources, onChange }: {
         <div className="ae-muted">This source has no waypoints to anchor to.</div>
       )}
 
-      <label className="ae-field-label" htmlFor="ae-wp-radius">Radius (km)</label>
+      <label className="ae-field-label" htmlFor="ae-wp-radius">Radius ({miles ? 'mi' : 'km'})</label>
       <NumberInput
         id="ae-wp-radius"
         className="ae-input"
         min={0}
         step={0.1}
-        value={radiusKm}
-        onChange={(v) => emit({ radiusKm: v })}
+        value={miles ? Number(kmToMiles(radiusKm).toFixed(2)) : radiusKm}
+        onChange={(v) => emit({ radiusKm: miles ? milesToKm(v) : v })}
       />
       <div className="ae-help-text">
         The fence follows the waypoint — move the waypoint and the region moves with it.
