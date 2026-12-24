@@ -27,6 +27,7 @@ const linkTo = (path: string) => {
 };
 const where = () => screen.getByTestId('where').textContent;
 const QUESTION = 'Discard unsaved changes?';
+const SECRET = (name: string) => ({ name, updatedAt: 1, status: 'ok' });
 const saves = (log: ServerLog) => log.writes.filter((w) => w.method !== 'GET');
 
 interface Case {
@@ -195,6 +196,86 @@ describe('Server pages ask before leaving with an unsaved value (#6365)', () => 
     type(source, 'example/repo');
     fireEvent.click(linkTo('/server/general'));
     expect(await screen.findByRole('dialog', { name: QUESTION })).toHaveTextContent('Scripts');
+  });
+
+  it('typed secret: Delete on another row drops the open Replace field, so nothing is left to ask about', async () => {
+    renderServer('/server/scripts', { fixtures: { 'GET /api/script-secrets': () => ({ success: true, data: { canStore: true, secrets: [SECRET('A_KEY'), SECRET('B_KEY')] } }) } });
+    const row = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
+    fireEvent.click(within(await row('A_KEY')).getByRole('button', { name: /Replace/ }));
+    type((await row('A_KEY')).querySelector('input')!, 'typed');
+    fireEvent.click(within(await row('B_KEY')).getByRole('button', { name: /Delete/ }));
+    fireEvent.click(linkTo('/server/general'));
+    await waitFor(() => expect(where()).toBe('/server/general'));
+    expect(screen.queryByRole('dialog', { name: QUESTION })).toBeNull();
+  });
+
+  it('a script source typed and then filtered out of the list is still held', async () => {
+    renderServer('/server/scripts');
+    fireEvent.click(await button('Check for updates'));
+    type(await screen.findByLabelText(/^GitHub path for/), 'example/repo');
+    type(screen.getByRole('searchbox'), 'zzz');
+    expect(screen.queryByLabelText(/^GitHub path for/)).toBeNull();
+    fireEvent.click(linkTo('/server/general'));
+    expect(await screen.findByRole('dialog', { name: QUESTION })).toHaveTextContent('GitHub path for');
+  });
+
+  // Back moves no focus, so the field still has it when the sheet opens and takes it.
+  describe('Back with the cursor still in the field', () => {
+    const back = async () => {
+      const rig = renderServer('/server/general');
+      await field('Destination retention cap');
+      fireEvent.click(linkTo('/server/backup'));
+      const input = await field('Maximum Backups to Keep');
+      act(() => input.focus());
+      type(input, '9');
+      await act(async () => {});
+      act(() => rig.back());
+      return { ...rig, input, sheet: await screen.findByRole('dialog', { name: QUESTION }) };
+    };
+
+    it('asks, and saves nothing meanwhile', async () => {
+      const { log, sheet } = await back();
+      await act(async () => {});
+      expect(sheet).toBeInTheDocument();
+      expect(sheet).toHaveTextContent('Maximum Backups to Keep');
+      expect(saves(log)).toHaveLength(0);
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Discard changes' }));
+      await waitFor(() => expect(where()).toBe('/server/general'));
+      expect(saves(log)).toHaveLength(0);
+    });
+
+    it('Keep editing returns to the field, which then saves on blur as usual', async () => {
+      const { log, sheet, input } = await back();
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Keep editing' }));
+      await waitFor(() => expect(input).toHaveFocus());
+      expect(input).toHaveValue(9);
+      expect(saves(log)).toHaveLength(0);
+      act(() => input.blur());
+      await waitFor(() => expect(saves(log)).toHaveLength(1));
+      // Nothing is left over: the next keystroke opens no sheet.
+      act(() => input.focus());
+      type(input, '1');
+      await act(async () => {});
+      expect(screen.queryByRole('dialog', { name: QUESTION })).toBeNull();
+    });
+  });
+
+  it('a sheet whose edit was saved meanwhile closes for good', async () => {
+    const edit = { scope: '/server/integrations', title: 'Integrations', changes: ['Key'], discard: () => {} };
+    const guard = (pending: PendingEdit | null) => (
+      <MemoryRouter initialEntries={['/server/integrations']}>
+        <a href="/server/general">general</a>
+        <LeaveGuard base="/server/integrations" exact pending={pending} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(guard(edit));
+    fireEvent.click(screen.getByText('general'));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    rerender(guard(null));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    rerender(guard(edit));
+    await act(async () => {});
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('Back to a page under this one asks too', async () => {

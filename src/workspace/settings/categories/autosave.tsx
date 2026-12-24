@@ -117,8 +117,12 @@ export function CommitOnBlur({ status, label, readOnly: own, children }: { statu
       ref={ref}
       className={styles.commit}
       onBlur={(e: FocusEvent<HTMLSpanElement>) => {
+        const to = e.relatedTarget as Element | null;
         // Moving between the field and its stepper is not leaving the row.
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) commit(e.currentTarget);
+        if (e.currentTarget.contains(to)) return;
+        // Back moves no focus, so the leave guard's sheet takes it from the field (#6365): the sheet asks, the blur must not answer.
+        if (to?.closest('[role="dialog"]')?.querySelector('[data-leave-guard]')) return;
+        commit(e.currentTarget);
       }}
       onKeyDown={(e: KeyboardEvent<HTMLSpanElement>) => e.key === 'Enter' && commit(e.currentTarget)}
       onClick={(e: MouseEvent<HTMLSpanElement>) => (e.target as Element).closest('button') && commit(e.currentTarget)}

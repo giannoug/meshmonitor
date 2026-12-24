@@ -251,7 +251,7 @@ const ScriptSecretsPanel: React.FC<ScriptSecretsPanelProps> = ({ onUnsaved }) =>
                         type="button"
                         className={styles.dangerButton}
                         disabled={busy}
-                        onClick={() => { setConfirmDelete(secret.name); setReplacing(null); }}
+                        onClick={() => { setConfirmDelete(secret.name); setReplacing(null); setReplaceValue(''); }}
                       >
                         <UiIcon name="delete" size={13} /> {t('scripts.secrets.delete', 'Delete')}
                       </button>

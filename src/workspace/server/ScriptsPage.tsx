@@ -62,6 +62,9 @@ function Scripts() {
   const [discardSecrets, setDiscardSecrets] = useState<(() => void) | null>(null);
   const holdSecrets = useCallback((discard: (() => void) | null) => setDiscardSecrets(() => discard), []);
   usePendingFields(discardSecrets ? [t('scripts.secrets.title', 'Script Secrets')] : [], () => discardSecrets?.());
+  // Held here, not in the card: a search or filter can take the card off the page while its source is typed.
+  const typedSources = inv.scripts.filter((s) => inv.sourceDraft[s.filename]?.trim());
+  usePendingFields(typedSources.map((s) => t('workspace.server.script_source_label', { name: s.filename })), () => inv.setSourceDraft({}));
   const deleting = inv.scripts.find((s) => s.filename === inv.confirmDelete) ?? null;
   const count = [
     t('workspace.server.scripts_count', { count: inv.scripts.length }),
@@ -183,7 +186,6 @@ function ScriptCard({ script: s, update, inv }: { script: InventoryScript; updat
     .filter(Boolean)
     .join(' · ');
   const draft = inv.sourceDraft[s.filename] ?? '';
-  usePendingFields(draft.trim() ? [t('workspace.server.script_source_label', { name: s.filename })] : [], () => inv.setSourceDraft((prev) => ({ ...prev, [s.filename]: '' })));
   const remove = (
     <button
       type="button"

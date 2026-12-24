@@ -168,6 +168,14 @@ export default function LeaveGuard({ base, exact = false, message, pending }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- #6365 pushPlaceholder is new each render; re-run per entry, not per render
   }, [active, location.key, target, navigate]);
 
+  // The edits went away under the open sheet (a save that was on its way): forget what it asked, so
+  // the next edit doesn't open it again.
+  useEffect(() => {
+    if (active || !target) return;
+    seen.current.asking = false;
+    setTarget(null);
+  }, [active, target]);
+
   // A Back that lands before the placeholder push has rendered: BrowserRouter hands both to React in one
   // transition, which shows only the page again, so no render reports it. The browser's own state does.
   useEffect(() => {
@@ -285,7 +293,7 @@ export function DiscardChangesSheet({ open, message, cards, onDiscard, onCancel 
       }
       body={
         <>
-          <p className={styles.guardText}>{message ?? t('config_item_card.discard_message')}</p>
+          <p className={styles.guardText} data-leave-guard="">{message ?? t('config_item_card.discard_message')}</p>
           {cards.map((c) => (
             <div key={c.key} className={styles.guardCard}>
               <p className={styles.guardName}>
