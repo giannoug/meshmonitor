@@ -36,6 +36,16 @@ describe('announceFirstTickAfterSaveMs', () => {
     expect(announceFirstTickAfterSaveMs(now + HOUR, now + 10 * HOUR, 6 * HOUR, now)).toBe(6 * HOUR);
   });
 
+  // Past 2^31 ms a timer fires at once, so the save itself would send.
+  it('takes a planned time further off than any interval allows for a wrong one (a clock that moved, a bad stored value)', () => {
+    expect(announceFirstTickAfterSaveMs(now + 30 * 24 * HOUR, null, 6 * HOUR, now)).toBe(6 * HOUR);
+    expect(announceFirstTickAfterSaveMs(now + 30 * 24 * HOUR, now - HOUR, 6 * HOUR, now)).toBe(6 * HOUR);
+  });
+
+  it('keeps the wait of the longest interval when a save shortens it', () => {
+    expect(announceFirstTickAfterSaveMs(now + 168 * HOUR, null, 6 * HOUR, now)).toBe(168 * HOUR);
+  });
+
   it('never sends at the save for a planned time already passed', () => {
     expect(announceFirstTickAfterSaveMs(now - 5, null, 6 * HOUR, now)).toBe(CONNECT_CATCH_UP_DELAY_MS);
   });
