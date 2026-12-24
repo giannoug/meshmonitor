@@ -109,6 +109,25 @@ export default function LeaveGuard({ base, exact = false, message, pending }: { 
     void navigate(-steps);
   };
 
+  // A Back landed on the page on screen: go on one entry when that stays inside, else ask.
+  const onBack = useRef(() => {});
+  onBack.current = () => {
+    const h = seen.current;
+    const dest = h.stack[h.pos - 1]?.path;
+    const inside = (href: string) => dest !== undefined && (dest === href || (!exact && dest.startsWith(`${href}/`)));
+    const out = !inside(base);
+    if (!(out && queued) && !(pending && !inside(pending.scope))) {
+      h.guard = null;
+      h.popping = true;
+      void navigate(-1);
+      return;
+    }
+    h.asking = true;
+    setTarget({ path: '', out, back: true });
+    // Put the placeholder back while the sheet asks: another Back lands here and asks again, and Forward has nowhere to go.
+    pushPlaceholder();
+  };
+
   useEffect(() => {
     const h = seen.current;
     if (h.lastKey === location.key) return;
@@ -140,21 +159,8 @@ export default function LeaveGuard({ base, exact = false, message, pending }: { 
     h.pushing = false;
     // Back off the placeholder onto its page: where was it going, one entry further back?
     if (navigationType !== 'POP' || !active || guardBefore === null || from !== guardBefore || h.pos !== guardBefore - 1) return;
-    const dest = h.stack[h.pos - 1]?.path;
-    const inside = (href: string) => dest !== undefined && (dest === href || (!exact && dest.startsWith(`${href}/`)));
-    const out = !inside(base);
-    if (!(out && queued) && !(pending && !inside(pending.scope))) {
-      h.guard = null;
-      h.popping = true;
-      void navigate(-1);
-      return;
-    }
-    h.asking = true;
-    setTarget({ path: '', out, back: true });
-    // Put the placeholder back while the sheet asks: another Back lands here and asks again, and Forward has nowhere to go.
-    pushPlaceholder();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- #6365 pushPlaceholder reads the page from a ref and is new each render
-  }, [location.key, location.pathname, navigationType, active, queued, pending, base, exact, navigate]);
+    onBack.current();
+  }, [location.key, location.pathname, navigationType, active]);
 
   useEffect(() => {
     const h = seen.current;
@@ -185,6 +191,7 @@ export default function LeaveGuard({ base, exact = false, message, pending }: { 
       if (!h.pushing || h.pushedKey === null || browserKey() === h.pushedKey) return;
       h.pushing = false;
       if (h.asking) pushPlaceholder();
+      else onBack.current();
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
