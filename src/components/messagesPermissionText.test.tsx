@@ -1,8 +1,8 @@
 /**
  * @vitest-environment jsdom
  *
- * The "no permission" text on the direct messages pages of both layouts names
- * the permission as the Users page does, not by its internal id (#6365).
+ * Texts that say which permission is missing, in both layouts, name it as the
+ * Users page does, not by its internal id (#6365).
  */
 import { describe, it, expect } from 'vitest';
 import { render } from '@testing-library/react';
@@ -21,5 +21,16 @@ describe('messages.permission_denied', () => {
     );
     expect(container.textContent).toBe('You need read access to Messages & DM to view direct messages.');
     expect(container.querySelector('strong')?.textContent).toBe('Messages & DM');
+  });
+});
+
+describe('texts that name a permission', () => {
+  it.each([
+    ['security.no_permission_messages', 'You need read access to Messages & DM to view direct messages.'],
+    ['security.no_permission_send', 'You need write access to Messages & DM to send notifications.'],
+    // What GET /api/packets asks for; channel and message access then decide which packets are listed.
+    ['settings.packet_monitor_description', 'Configure the mesh traffic monitor that displays all packets on the network. Viewing it needs read access to Packet Monitor.'],
+  ])('%s', (key, text) => {
+    expect((en as Record<string, string>)[key]).toBe(text);
   });
 });
