@@ -7,7 +7,7 @@
  * keystroke.
  */
 import { describe, it, expect } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expectBoard } from '../../../test/boardChecks';
 import { SOURCE_IDS } from '../../../__fixtures__/athens';
 import { renderPrefs } from './prefsHarness';
@@ -77,5 +77,37 @@ describe('13-04-map-prefs', () => {
     await waitFor(() => expect(log.mapPrefs).toHaveLength(1));
     // useAutosaveSetting reads the settings again after its write (Ruling DM).
     await waitFor(() => expect(log.reads.filter((r) => r === '/api/settings').length).toBeGreaterThanOrEqual(2));
+  });
+
+  // As on the Server pages (#6365): leaving neither saves nor drops a typed number without asking.
+  it.each(['Neighbor Info Minimum Zoom Level', 'Center-on-Node Target Zoom', 'Map Click Zoom Gate'])('leaving with an unsaved "%s" asks first', async (label) => {
+    const { log } = renderPrefs('/preferences/map');
+    fireEvent.change(await screen.findByLabelText(label), { target: { value: '7' } });
+    const link = () => document.querySelector<HTMLAnchorElement>('a[href="/server/map"]')!;
+
+    fireEvent.click(link());
+    const sheet = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' });
+    expect(sheet).toHaveTextContent('You have changes that are not saved. Leaving this page drops them.');
+    expect(sheet).toHaveTextContent(label);
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })).toBeNull());
+    expect(screen.getByTestId('where')).toHaveTextContent('/preferences/map');
+    expect(screen.getByLabelText(label)).toHaveValue(7);
+
+    fireEvent.click(link());
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/server/map'));
+    await act(async () => {});
+    expect(log.settings).toEqual([]);
+  });
+
+  it('leaving with nothing unsaved asks nothing', async () => {
+    renderPrefs('/preferences/map');
+    const gate = await screen.findByLabelText('Map Click Zoom Gate');
+    const stored = (gate as HTMLInputElement).value;
+    fireEvent.change(gate, { target: { value: '7' } });
+    fireEvent.change(gate, { target: { value: stored } });
+    fireEvent.click(document.querySelector<HTMLAnchorElement>('a[href="/server/map"]')!);
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/server/map'));
   });
 });
